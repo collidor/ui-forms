@@ -35,9 +35,18 @@ export interface StructFormField {
   widget?: StructFormWidgetType
   widgetProps?: Record<string, unknown>
   required?: boolean
+  /** Resolved against the current values by the form tree (`disabledWhen`, `readonlyWhen`, `hiddenWhen`). */
+  disabled?: boolean
+  readonly?: boolean
+  hidden?: boolean
+  helpText?: string
+  /** Grid columns this field takes when it sits in a `grid` layout. */
+  colSpan?: number
+  /** For a field with `derive`: its value right now (shown instead of the stored one). */
+  derivedValue?: unknown
   defaultValue?: unknown
   type?: string
-  options?: Array<{ value: string | number; label: string }>
+  options?: Array<{ value: string | number; label: string; description?: string }>
   dataSource?: any
   virtual?: any
   pagination?: any

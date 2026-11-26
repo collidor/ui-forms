@@ -42,6 +42,97 @@ Editing a list row opens a dialog with a nested `<ui-struct-form>` over a **row 
 The draft is validated against the whole form with itself substituted in, so a `when` inside a row (including one that reads
 another list) shows and hides fields live, and nothing reaches the form until the row is committed. Drafts nest to any depth.
 
+## Field settings
+
+A form tree node arrives with its settings already resolved against the current values (`disabledWhen`,
+`readonlyWhen`, `hiddenWhen`, `requiredWhen`, cascading `options`, `derive`), so typing in one field flips another live.
+The renderer applies them like this:
+
+| Setting | Rendering |
+| --- | --- |
+| `hidden` | the field renders nothing (no wrapper, no label). Its value stays in `form.values` and is still validated by the schema |
+| `disabled` | the control is disabled (it is skipped by Tab); table / list / tags offer no add, edit or delete |
+| `readonly` | `<ui-input>` and the textarea use their native `readonly` (focusable, selectable, not editable). The other `@collidor/ui` components only have `disabled`, so they are rendered **disabled and `aria-readonly="true"`**; a colour input and a checkbox / radio group / file input have no native readonly either and are handled the same way. A table / list / tags shows its rows or chips with no add / edit / delete (tags also drop the input) |
+| `required` | the `required` marker and `aria-required` through `<ui-field required>`, on every widget (also tables: a `*` next to the title) |
+| `helpText`, `description` | one helper line under the control: `description - helpText`. An error replaces it. Tables and nested groups print them under the title |
+| `placeholder` | input, textarea, combobox, tags, and select (a select with a placeholder starts empty). `widgetProps.placeholder` is the fallback |
+| `colSpan` | `grid-column: span N` on the field's wrapper, **inside a `grid` layout only**. The grid's `spans` (keyed by child key) win over it |
+| `options` | select, combobox, multiselect and radio always show the node's CURRENT options (an empty list is an answer too). A value that is no longer offered is **not cleared**: struct validation reports it on submit |
+| `derivedValue` | shown instead of the stored value, in a readonly control that updates as the inputs change; the submitted values hold the computed value |
+
+Each widget, with the node settings it honours (`hidden` always means "render nothing"):
+
+| Widget (node `widget`) | Control | disabled | readonly | Notes |
+| --- | --- | --- | --- | --- |
+| `text`, `password`, `custom` without children, unknown names | `<ui-input type=...>` | `disabled` | native `readonly` | the type is `widgetProps.inputType` / `widgetProps.type` (`text email url password tel search`), `password` for the `password` widget, else `text`. A `custom` widget **with** children is a nested group |
+| `date` | `<ui-input type="date">` | `disabled` | native `readonly` | shows `YYYY-MM-DD`; `s.date()` gets a `Date` back (UTC midnight), a `format('date')` string gets the string |
+| `datetime` | `<ui-input type="datetime-local">` | `disabled` | native `readonly` | a string field gets an ISO-like local string (`2025-02-03T04:05`), `s.date()` a `Date` |
+| `color` | `<ui-input type="color">` | `disabled` | `disabled` + `aria-readonly` | native colour inputs have no readonly |
+| `textarea` | native `<textarea>` | `disabled` | native `readonly` | `rows`, `cols`, `placeholder` |
+| `code` | monospace `<textarea spellcheck="false">` | `disabled` | native `readonly` | `rows` (default 8) |
+| `number`, `stepper` | `<ui-number-input>` | `disabled` | `disabled` + `aria-readonly` | `min` / `max` / `step`. The UI component has no placeholder or `controls` switch, so `placeholder` and `controls` are not applied |
+| `slider`, `range` | `<ui-slider>` | `disabled` | `disabled` + `aria-readonly` | `showValue` is applied; the UI component has no tick marks or orientation, so `showTicks` and `orientation` are not applied |
+| `switch` | `<ui-switch>` | `disabled` | `disabled` + `aria-readonly` | boolean |
+| `checkbox` | native `<input type="checkbox">` with its `<label>` | `disabled` | `disabled` + `aria-readonly` | boolean; the label is the field label (no `<ui-field>` label) |
+| `radio` | `<fieldset role="radiogroup">` with one native radio per option | `disabled` (fieldset) | fieldset `disabled` + `aria-readonly` | arrow keys come from the browser; writes the option's own value (numbers stay numbers) |
+| `select` | `<ui-select>` | `disabled` | `disabled` + `aria-readonly` | options from the node; the UI component cannot show an option's `description` |
+| `combobox` | `<ui-combobox>` | `disabled` | `disabled` + `aria-readonly` | `searchable`, `creatable`, `multiple`, `placeholder`; remote / virtual as before |
+| `multiselect` | `<ui-combobox multiple>` | `disabled` | `disabled` + `aria-readonly` | value is an array |
+| `tags` | chips + text input | input disabled, no remove buttons | no input, no remove buttons, chips shown | `maxTags` stops adding (the input disappears when full), `creatable: false` removes the input |
+| `file` | native `<input type="file">` | `disabled` | `disabled` + `aria-readonly` | the chosen file is stored as a **data URL string**; the name is shown next to a Clear button (reloaded values show the MIME type, a data URL carries no name) |
+| `list`, `cards`, `tabs` (as a field widget) | `<ui-list>` with Add / Edit / Delete through the row dialog | `inert` + `aria-disabled`, display only | `aria-readonly`, display only | `allowAdd`, `allowRemove`, `addLabel`, `maxItems` (hides Add when reached), `minItems` (hides Delete at the minimum), `itemTitle` / `itemSubtitle` (a property name or a `{name}` template). `cards` uses the auto-fit layout. Lists that are remote, or whose rows have no fields, stay display only |
+| `table` | `<ui-table>` + row dialog | no add / edit / delete; row click opens nothing | same | `columns`, `aggregations`, `sortable`, `allowAdd`, `allowRemove`, `addLabel`, `maxItems`, `minItems`, `virtual`, `remote`. **Not applied:** `inlineEdit`, `reorderable`, `paginate`, `pageSize` (the table has no inline editing, and its page-relative row indexes would break edit / delete) |
+| nested struct (a field with children) | a titled group | each child follows its own settings | | `hidden` hides the whole group |
+
+The form element is `novalidate`: the browser never blocks a submit on a `required` control, struct's error text does.
+
+## Layouts and content nodes
+
+| Node | Rendering |
+| --- | --- |
+| `row` | flex row; `gap`, `align` (`align-items`) |
+| `grid` | CSS grid; `columns` (a count, or any `grid-template-columns` value such as `"1fr 2fr"`), `gap`, `align` (`align-items`), `spans` (`{ childKey: n }` becomes `grid-column: span n` on that child, whatever kind it is; a field's own `colSpan` is the fallback) |
+| `section` | titled box: `title` (or `label`) and `description` |
+| `tabs` | `<ui-tabs>`; the tab shown first is the controller's `getTab` (`defaultTab`, else the first); a tab's title is its `title` / `label` / key |
+| `steps` / `wizard` | `<ui-stepper>` with Back / Next and per-step validation (`validateOnNext`) |
+| `accordion` | `<ui-accordion multiple>`, one `<ui-accordion-item>` per child. The open state lives in the controller (`isOpen` / `setOpen` / `getState().openPanels`, keyed by container id and panel key), so it survives re-renders and can be driven from outside. A panel's own `defaultOpen` wins over the accordion's. A panel that is a section shows its children (and `description`) inside the item |
+| `split` | flex: `ratio` `[a, b, ...]` gives the panes `a : b` of the width (a pane without a ratio counts 1); `orientation: 'vertical'` stacks them (a stacked split has no height to share, so `ratio` is ignored); `gap` |
+| `heading` | `h1`..`h4` by `level` (default 2) |
+| `text` | paragraph |
+| `alert` | `<ui-alert>`; `tone` `info`/`warning`/`success`/`neutral`, and `error` is shown as `danger` |
+| `divider`, `spacer` | `<hr>`; a block of `size` (a number is px) |
+| `button` | `<ui-button>`; `action: 'submit'` submits, a function is called with `{ values }` |
+| `computedDisplay` | live read-out of a formula or function |
+| `slot` | renders the light-DOM children that carry `slot="<slotName>"`. `header` and `actions` keep their fixed places |
+
+### Choosing a widget
+
+Every widget has an `f.*` builder, type-checked against the schema it is used with:
+
+```ts
+f.field(s.string(), { widget: f.passwordInput() })      // also colorInput(), codeInput().rows(8).language('json'),
+f.field(s.date(), { widget: f.dateInput() })            // fileInput().accept('.png'), datetimeInput() (string or s.date())
+f.field(s.boolean(), { widget: f.checkbox() })          // or f.switchInput()
+f.field(s.enum(['a', 'b']), { widget: f.radio().orientation('horizontal') })   // or f.select()
+f.field(s.array(s.enum(['a', 'b'])), { widget: f.multiselect() })
+```
+
+Without a `widget`, struct picks one from the schema (enum: select, boolean: switch, `s.date()`: date, array of enums:
+multiselect, and so on). A descriptor tree (`descriptorToFormTree`, or a plain `{ descriptor: { fields } }` schema) takes
+the widget and the display settings (`hidden`, `disabled`, `readonly`, `colSpan`, `helpText`) from schema `metadata`.
+
+## Errors that have no field
+
+After a failed submit, an error is shown at its field, or in its table. An error that has no field to show it in (a
+`.refine()` on the whole form or on a row, which has an empty path; an error set from outside for a field that is not
+rendered; a field in a tab that is not showing) goes in a `<ui-alert variant="danger" role="alert" class="form-error-summary">`
+at the top of the form, one line per message, prefixed with the field's label when the field is known (`Coupon: ...`).
+It is shown only while there is such an error, never repeats an error that has a place, and receives focus when no
+control is invalid. A row dialog has its own summary for its own errors.
+
+A **hidden** field is skipped by validation (struct reports nothing for it), so it never blocks a submit, a row save or a
+step, and never shows a required marker. When it becomes visible it is checked again.
+
 ## Architecture
 
 `<ui-struct-form>` is a renderer over a struct controller; it holds no form state of its own.

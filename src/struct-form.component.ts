@@ -1,5 +1,6 @@
 import { html, nothing, unsafeCSS, type CSSResultGroup, type PropertyDeclarations, type PropertyValues } from 'lit'
 import { live } from 'lit/directives/live.js'
+import { styleMap } from 'lit/directives/style-map.js'
 import {
   UIElement,
   adoptLightStyles,
@@ -42,6 +43,8 @@ import {
 
 export type { StructFormWidgetType, StructFormField } from './sources.ts'
 export type { StructFormChangeEventDetail, StructFormSubmitEventDetail }
+
+const TEXT_INPUT_TYPES = ['text', 'email', 'url', 'password', 'tel', 'search']
 
 const STRUCT_FORM_LIGHT_STYLES = `
 ui-struct-form {
@@ -153,6 +156,44 @@ ui-struct-form .form-grid {
   display: grid;
   gap: var(--ui-space-sm, 1em);
   width: 100%;
+}
+
+ui-struct-form .form-cell {
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+ui-struct-form .form-split {
+  display: flex;
+  flex-direction: row;
+  gap: var(--ui-space-sm, 1em);
+  width: 100%;
+  align-items: flex-start;
+}
+
+ui-struct-form .form-split.vertical {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+ui-struct-form .form-split-pane {
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+ui-struct-form .form-accordion {
+  width: 100%;
+}
+
+ui-struct-form .form-accordion-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-xs, 0.618em);
+  color: var(--ui-color-text, oklch(0.96 0.01 260));
+}
+
+ui-struct-form .form-table-title-group .required-star {
+  color: var(--ui-color-danger, oklch(0.65 0.22 25));
 }
 
 ui-struct-form .form-section {
@@ -588,6 +629,62 @@ ui-struct-form .form-textarea:focus {
     0 0 0 4px var(--ui-color-focus-ring, oklch(0.65 0.19 230 / 0.5));
 }
 
+ui-struct-form .form-textarea.form-code {
+  font-family: var(--ui-font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.8rem;
+  tab-size: 2;
+  white-space: pre;
+}
+
+ui-struct-form .form-check,
+ui-struct-form .form-radio {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ui-space-2xs, 0.382em);
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+
+ui-struct-form .form-radio-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-3xs, 0.236em);
+  border: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+ui-struct-form .form-radio-group.horizontal {
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: var(--ui-space-sm, 1em);
+}
+
+ui-struct-form .form-radio-group.invalid {
+  outline: 1px solid var(--ui-color-danger, oklch(0.65 0.22 25));
+  outline-offset: 2px;
+}
+
+ui-struct-form .form-file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-2xs, 0.382em);
+  font-size: 0.85rem;
+}
+
+ui-struct-form .form-file-name {
+  font-weight: 600;
+}
+
+ui-struct-form .form-list-wrapper {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-3xs, 0.236em);
+  width: 100%;
+}
+
 ui-struct-form .form-textarea.invalid {
   border-color: var(--ui-color-danger, oklch(0.65 0.22 25));
 }
@@ -680,27 +777,32 @@ export class UIStructForm<
   // Row dialog: a draft of one list row, edited in a nested form and committed on submit
   #dialog: { field: StructFormField; row: ScopedFormController<any> } | null = null
 
-  // Consumer-supplied light DOM header / actions children captured before or after initial render
-  #headerNodes: Element[] = []
-  #actionNodes: Element[] = []
+  // Consumer-supplied light DOM children with slot="<name>", captured before or after initial
+  // render. `header` and `actions` have fixed places; any other name is rendered where the form
+  // tree has a `slot` node (`f.slot('<name>')`).
+  #slots = new Map<string, Element[]>()
   #slotObserver: MutationObserver | null = null
+
+  get #headerNodes(): Element[] {
+    return this.#slots.get('header') ?? []
+  }
+
+  get #actionNodes(): Element[] {
+    return this.#slots.get('actions') ?? []
+  }
 
   #captureLightSlots(): boolean {
     let changed = false
     for (const child of Array.from(this.children)) {
       if (child.tagName === 'FORM' || child.tagName === 'UI-DIALOG') continue
       const slotName = child.getAttribute('slot')
-      if (slotName === 'header') {
-        child.removeAttribute('slot')
-        child.remove()
-        this.#headerNodes.push(child)
-        changed = true
-      } else if (slotName === 'actions') {
-        child.removeAttribute('slot')
-        child.remove()
-        this.#actionNodes.push(child)
-        changed = true
-      }
+      if (!slotName) continue
+      child.removeAttribute('slot')
+      child.remove()
+      const list = this.#slots.get(slotName) ?? []
+      list.push(child)
+      this.#slots.set(slotName, list)
+      changed = true
     }
     this.#slotObserver?.takeRecords()
     return changed
@@ -886,6 +988,26 @@ export class UIStructForm<
 
   /** While true, controller writes are bookkeeping (resetting a dependent field), not user edits. */
   #quiet = false
+
+  /**
+   * Where this render put error text: the paths of fields that show their own message, and the
+   * lists (tables) that show the errors of their rows. An error outside both has no visible
+   * place, and goes in the form-level summary instead.
+   */
+  #placed = new Set<string>()
+  #placedLists = new Set<string>()
+
+  /** Messages that have no field to show them: a form-level refinement, a field nothing renders. */
+  #unplacedErrors(): string[] {
+    const out: string[] = []
+    for (const [path, messages] of Object.entries(this.#controller?.getErrors() ?? {})) {
+      if (this.#placed.has(path)) continue
+      if ([...this.#placedLists].some((list) => path === list || path.startsWith(`${list}[`))) continue
+      const label = path === '_root' ? undefined : this.#controller?.findField(path)?.label
+      for (const message of messages) out.push(label ? `${label}: ${message}` : message)
+    }
+    return out
+  }
 
   #valueOf(path: string): unknown {
     return this.#controller?.getValue(path)
@@ -1381,7 +1503,11 @@ export class UIStructForm<
     const formEl = this.querySelector(':scope > form.struct-form-root')
     if (!formEl) return
     const invalid = formEl.querySelector<HTMLElement>('[aria-invalid="true"], [invalid], .invalid')
-    if (!invalid) return
+    if (!invalid) {
+      // nothing on screen to blame: the summary of unplaced errors is where the user is sent
+      formEl.querySelector<HTMLElement>('.form-error-summary')?.focus()
+      return
+    }
     const focusTarget = invalid.matches('.tags-container')
       ? invalid.querySelector<HTMLElement>('input')
       : invalid
@@ -1392,6 +1518,8 @@ export class UIStructForm<
     const isValid = this.validate()
     if (!isValid) {
       this.#focusFirstInvalid()
+      // the controls and the summary only show their errors after the next render
+      void this.updateComplete.then(() => this.#focusFirstInvalid())
       this.emit(FORM_EVENTS.INVALID, { errors: this.errors, values: this.values })
       return false
     }
@@ -1449,7 +1577,7 @@ export class UIStructForm<
     } else {
       value = widget.getAttribute('value')
     }
-    this.setFieldValue(key, value)
+    this.setFieldValue(key, this.#toModel(this.#fields.find((f) => fieldId(f) === key), value))
   }
 
   #attrIfDefined(value: unknown): unknown {
@@ -1482,8 +1610,24 @@ export class UIStructForm<
       }))
   }
 
+  /**
+   * What the node says about editing a field. `disabled` and `readonly` come from the form tree
+   * (already resolved against the current values); `widgetProps.disabled` stays honoured.
+   *
+   * @collidor/ui supports `readonly` on <ui-input> only (the textarea is native). Every other
+   * component has `disabled` and nothing else, so a readonly field there is rendered disabled AND
+   * `aria-readonly="true"`: the user can read it but cannot change it. Lists, tables and tags have
+   * no such state at all, so a locked one simply offers no add / edit / delete.
+   */
+  #editState(field: StructFormField): { disabled: boolean; readonly: boolean; locked: boolean } {
+    const disabled = Boolean(field.disabled || (field.widgetProps as Record<string, unknown> | undefined)?.disabled)
+    const readonly = Boolean(field.readonly)
+    return { disabled, readonly, locked: disabled || readonly }
+  }
+
   #openSubformDialog(field: StructFormField, index: number = -1) {
     if (!this.#controller) return
+    if (this.#editState(field).locked) return
     const row = this.#controller.scoped(fieldId(field), index >= 0 ? index : undefined, {
       fallbackNodes: () => normalizeNodes(this.#fallbackItemNodes(field)),
     })
@@ -1512,7 +1656,7 @@ export class UIStructForm<
     this.#syncFields()
   }
 
-  #onTagInputKeydown = (fieldKey: string, e: KeyboardEvent) => {
+  #onTagInputKeydown = (fieldKey: string, e: KeyboardEvent, maxTags?: number) => {
     if (e.key === 'Enter' || e.key === ',') {
       e.preventDefault()
       const input = e.target as HTMLInputElement
@@ -1520,7 +1664,7 @@ export class UIStructForm<
       if (val) {
         const value = this.#valueOf(fieldKey)
         const current = Array.isArray(value) ? [...(value as unknown[])] : []
-        if (!current.includes(val)) {
+        if (!current.includes(val) && (maxTags === undefined || current.length < maxTags)) {
           current.push(val)
           this.setFieldValue(fieldKey, current)
         }
@@ -1548,7 +1692,7 @@ export class UIStructForm<
     }
   }
 
-  #renderTableWidget(field: StructFormField, value: unknown) {
+  #renderTableWidget(field: StructFormField, value: unknown, cell?: Record<string, string>) {
     const key = fieldId(field)
     const label = field.label || key
     const props = (field.widgetProps || {}) as Record<string, unknown>
@@ -1589,6 +1733,13 @@ export class UIStructForm<
       return row ? messages.map((m) => `Row ${Number(row[1]) + 1}: ${m}`) : []
     })
 
+    const locked = this.#editState(field).locked
+    // `allowAdd`, `allowRemove`, `addLabel`, `maxItems` and `minItems` shape what is offered
+    const count = Array.isArray(value) ? value.length : 0
+    const maxItems = typeof props.maxItems === 'number' ? props.maxItems : undefined
+    const minItems = typeof props.minItems === 'number' ? props.minItems : 0
+    const canAdd = !locked && props.allowAdd !== false && (maxItems === undefined || count < maxItems)
+    const canRemove = props.allowRemove !== false && count > minItems
     const aggregations = Array.isArray(props.aggregations)
       ? (props.aggregations as Array<{ column: string; op: string; label?: string }>)
       : []
@@ -1600,7 +1751,7 @@ export class UIStructForm<
         label: col.label || col.key,
         width: col.width,
         align: col.align || 'left',
-        sortable: col.sortable !== undefined ? Boolean(col.sortable) : true,
+        sortable: col.sortable !== undefined ? Boolean(col.sortable) : props.sortable !== false,
         formatter:
           col.formatter ??
           (col.type === 'array'
@@ -1609,7 +1760,7 @@ export class UIStructForm<
               ? (v: unknown) => (v && typeof v === 'object' ? Object.values(v).filter((x) => typeof x !== 'object').join(', ') : '')
               : undefined),
       })),
-      {
+      ...(locked ? [] : [{
         key: '__actions',
         label: '',
         width: '90px',
@@ -1656,10 +1807,10 @@ export class UIStructForm<
           }
 
           container.appendChild(editBtn)
-          container.appendChild(delBtn)
+          if (canRemove) container.appendChild(delBtn)
           return container
         },
-      },
+      }]),
     ]
 
     return html`
@@ -1668,24 +1819,33 @@ export class UIStructForm<
         part="table-container"
         tabindex=${tableErrors.length ? '-1' : nothing}
         aria-invalid=${tableErrors.length ? 'true' : nothing}
+        aria-disabled=${this.#editState(field).disabled ? 'true' : nothing}
+        aria-readonly=${this.#editState(field).readonly ? 'true' : nothing}
+        style=${cell ? styleMap(cell) : nothing}
       >
         <div class="form-table-header-row">
           <div class="form-table-title-group">
             <span class="form-table-title">${label}</span>
+            ${field.required ? html`<span class="required-star" aria-hidden="true">*</span>` : nothing}
             ${field.description
               ? html`<span class="form-table-desc">${field.description}</span>`
               : nothing}
+            ${field.helpText
+              ? html`<span class="form-table-desc form-table-help">${field.helpText}</span>`
+              : nothing}
           </div>
-          <div class="form-table-top-actions">
-            <ui-button
-              size="sm"
-              variant="secondary"
-              class="btn-table-add"
-              @click=${() => this.#openSubformDialog(field)}
-            >
-              + Add ${label || 'Item'}
-            </ui-button>
-          </div>
+          ${canAdd
+            ? html`<div class="form-table-top-actions">
+                <ui-button
+                  size="sm"
+                  variant="secondary"
+                  class="btn-table-add"
+                  @click=${() => this.#openSubformDialog(field)}
+                >
+                  ${typeof props.addLabel === 'string' ? props.addLabel : `+ Add ${label || 'Item'}`}
+                </ui-button>
+              </div>`
+            : nothing}
         </div>
 
         <ui-table
@@ -1700,8 +1860,9 @@ export class UIStructForm<
           compact
           empty-text="No items added yet. Click '+ Add' to create an entry."
           @ui-page-request=${(e: UITablePageRequestEvent) => this.#onFieldGetPage(key, field, e.detail)}
-          @ui-row-click=${(e: UITableRowClickEvent) =>
-            this.#openSubformDialog(field, e.detail.index)}
+          @ui-row-click=${(e: UITableRowClickEvent) => {
+            if (!locked) this.#openSubformDialog(field, e.detail.index)
+          }}
         ></ui-table>
 
         ${tableErrors.length > 0
@@ -1748,31 +1909,45 @@ export class UIStructForm<
     const key = fieldId(field)
     const tags = Array.isArray(value) ? [...value].map(String) : []
     const props = field.widgetProps || {}
+    const { disabled, readonly, locked } = this.#editState(field)
+    // `maxTags` caps the chips; `creatable: false` means tags cannot be typed in (only removed).
+    const maxTags = typeof props.maxTags === 'number' && props.maxTags > 0 ? props.maxTags : undefined
+    const full = maxTags !== undefined && tags.length >= maxTags
+    const canType = !(readonly && !disabled) && !full && props.creatable !== false
 
     return html`
       <div class="form-tags-wrapper">
-        <div class="tags-container ${this.#errorOf(key) ? 'invalid' : ''}">
+        <div
+          class="tags-container ${this.#errorOf(key) ? 'invalid' : ''}"
+          aria-disabled=${disabled ? 'true' : nothing}
+          aria-readonly=${readonly ? 'true' : nothing}
+        >
           ${tags.map(
             (tag, tagIndex) => html`
               <span class="tag-chip">
                 <span class="tag-text">${tag}</span>
-                <button
-                  type="button"
-                  class="tag-del-btn"
-                  title="Remove tag"
-                  @click=${() => this.#removeTag(key, tagIndex)}
-                >
-                  ✕
-                </button>
+                ${locked
+                  ? nothing
+                  : html`<button
+                      type="button"
+                      class="tag-del-btn"
+                      title="Remove tag"
+                      @click=${() => this.#removeTag(key, tagIndex)}
+                    >
+                      ✕
+                    </button>`}
               </span>
             `,
           )}
-          <input
-            type="text"
-            class="tag-input"
-            placeholder=${(props.placeholder as string) || 'Add tag + Enter...'}
-            @keydown=${(e: KeyboardEvent) => this.#onTagInputKeydown(key, e)}
-          />
+          ${canType
+            ? html`<input
+                type="text"
+                class="tag-input"
+                placeholder=${field.placeholder || (props.placeholder as string) || 'Add tag + Enter...'}
+                ?disabled=${disabled}
+                @keydown=${(e: KeyboardEvent) => this.#onTagInputKeydown(key, e, maxTags)}
+              />`
+            : nothing}
         </div>
       </div>
     `
@@ -1786,7 +1961,9 @@ export class UIStructForm<
     if (cached?.items && Array.isArray(cached.items) && cached.items.length > 0) {
       return cached.items as any[]
     }
-    if (Array.isArray(field.options) && field.options.length > 0) {
+    // The node's own options follow the other fields (cascading choices). An empty list is an
+    // answer too ("no cities for this country"), so it must not fall back to static props.
+    if (Array.isArray(field.options)) {
       return field.options
     }
     if (Array.isArray(props.options) && props.options.length > 0) {
@@ -1803,6 +1980,7 @@ export class UIStructForm<
   }
 
   #renderSliderWidget(field: StructFormField, valStr: string, props: Record<string, unknown>) {
+    const { locked, readonly } = this.#editState(field)
     const min = typeof props.min === 'number' ? props.min : 0
     const max = typeof props.max === 'number' ? props.max : 100
     const step = typeof props.step === 'number' ? props.step : 1
@@ -1814,12 +1992,15 @@ export class UIStructForm<
       max=${max}
       step=${step}
       value=${currentValue}
-      ?disabled=${Boolean(props.disabled)}
+      ?disabled=${locked}
+      ?show-value=${Boolean(props.showValue)}
+      aria-readonly=${readonly ? 'true' : nothing}
     ></ui-slider>`
   }
 
   #renderNumberWidget(field: StructFormField, valStr: string, props: Record<string, unknown>) {
     const currentValue = valStr !== '' ? valStr : nothing
+    const { locked, readonly } = this.#editState(field)
     return html`<ui-number-input
       data-key=${fieldId(field)}
       label=${field.label || field.key}
@@ -1828,20 +2009,28 @@ export class UIStructForm<
       step=${this.#attrIfDefined(props.step)}
       value=${currentValue}
       ?invalid=${Boolean(this.#errorOf(fieldId(field)))}
-      ?disabled=${Boolean(props.disabled)}
+      ?disabled=${locked}
+      aria-readonly=${readonly ? 'true' : nothing}
       ?required=${Boolean(field.required)}
     ></ui-number-input>`
   }
 
   #renderSwitchWidget(field: StructFormField, value: unknown, props: Record<string, unknown>) {
+    const { locked, readonly } = this.#editState(field)
     return html`<ui-switch
       data-key=${fieldId(field)}
       ?checked=${Boolean(value)}
-      ?disabled=${Boolean(props.disabled)}
+      ?disabled=${locked}
+      aria-readonly=${readonly ? 'true' : nothing}
     >${field.label || field.key}</ui-switch>`
   }
 
-  #renderComboboxWidget(field: StructFormField, value: unknown, props: Record<string, unknown>) {
+  #renderComboboxWidget(
+    field: StructFormField,
+    value: unknown,
+    props: Record<string, unknown>,
+    forceMultiple = false,
+  ) {
     const key = fieldId(field)
     const cached = this.#dataSourceCache.get(key)
     const options = this.#resolveFieldOptions(field, props)
@@ -1850,11 +2039,13 @@ export class UIStructForm<
     const isRemote = Boolean(field.dataSource || props.remote)
     const isLoading = Boolean(cached?.loading || props.loading)
     const totalCount = cached?.total ?? (props.total as number | undefined)
+    const { locked, readonly } = this.#editState(field)
+    const multiple = forceMultiple || Boolean(props.multiple)
 
     return html`<ui-combobox
       data-key=${key}
       label=${field.label || key}
-      .value=${value ?? ''}
+      .value=${multiple ? (Array.isArray(value) ? value : []) : (value ?? '')}
       .options=${options}
       .placeholder=${field.placeholder || (props.placeholder as string) || 'Select or search...'}
       .virtual=${virtualConfig}
@@ -1862,10 +2053,12 @@ export class UIStructForm<
       ?loading=${isLoading}
       .total=${totalCount}
       .page=${cached?.page || 1}
-      ?disabled=${Boolean(props.disabled)}
+      ?disabled=${locked}
+      aria-readonly=${readonly ? 'true' : nothing}
       ?required=${Boolean(field.required)}
       ?invalid=${Boolean(this.#errorOf(key))}
-      ?multiple=${Boolean(props.multiple)}
+      ?multiple=${multiple}
+      searchable=${props.searchable === false ? 'false' : nothing}
       ?creatable=${Boolean(props.creatable || (field as any).descriptor?.metadata?.creatable)}
       @ui-change=${(e: UIComboboxChangeEvent) => {
         e.stopPropagation()
@@ -1879,14 +2072,17 @@ export class UIStructForm<
     const key = fieldId(field)
     const cached = this.#dataSourceCache.get(key)
     const options = this.#resolveFieldOptions(field, props)
+    const { locked, readonly } = this.#editState(field)
 
     return html`<ui-select
       data-key=${key}
       label=${field.label || key}
       value=${valStr}
+      placeholder=${field.placeholder ?? (typeof props.placeholder === 'string' ? props.placeholder : nothing)}
       .options=${options}
       ?invalid=${Boolean(this.#errorOf(key))}
-      ?disabled=${Boolean(props.disabled || cached?.loading)}
+      ?disabled=${locked || Boolean(cached?.loading)}
+      aria-readonly=${readonly ? 'true' : nothing}
       ?loading=${Boolean(cached?.loading || props.loading)}
       ?required=${Boolean(field.required)}
     >
@@ -1896,7 +2092,24 @@ export class UIStructForm<
     </ui-select>`
   }
 
-  #renderListWidget(field: StructFormField, value: unknown, props: Record<string, unknown>) {
+  /** Title of an item in an editable list: `{key}` template, a property name, else the first text. */
+  #itemTitle(spec: unknown, item: unknown, index: number): string {
+    const record = (item && typeof item === 'object' ? item : { value: item }) as Record<string, unknown>
+    const text = (v: unknown) => (v === undefined || v === null ? '' : String(v))
+    if (typeof spec === 'string' && spec.includes('{')) {
+      return spec.replace(/\{([^}]+)\}/g, (_, k: string) => text(record[k.trim()]))
+    }
+    if (typeof spec === 'string' && spec in record) return text(record[spec])
+    const first = Object.values(record).find((v) => typeof v === 'string' || typeof v === 'number')
+    return first !== undefined ? String(first) : `Item ${index + 1}`
+  }
+
+  #renderListWidget(
+    field: StructFormField,
+    value: unknown,
+    props: Record<string, unknown>,
+    widget: string,
+  ) {
     const key = fieldId(field)
     const cached = this.#dataSourceCache.get(key)
     const items =
@@ -1908,26 +2121,109 @@ export class UIStructForm<
     const isVirtual = Boolean(field.virtual?.enabled ?? field.virtual ?? props.virtual)
     const isRemote = Boolean(field.dataSource || props.remote)
     const isLoading = Boolean(cached?.loading || props.loading)
+    const { disabled, readonly, locked } = this.#editState(field)
 
-    return html`<ui-list
-      data-key=${key}
-      .data=${items}
-      ?virtual=${isVirtual}
-      ?remote=${isRemote}
-      ?loading=${isLoading}
-      .total=${cached?.total}
-      @ui-page-request=${(e: UIListPageRequestEvent) => this.#onFieldGetPage(key, field, e.detail)}
-    ></ui-list>`
+    // A list of rows is edited like a table: add / edit / delete through the row dialog.
+    // `allowAdd`, `allowRemove`, `maxItems` and `minItems` decide which of them are offered.
+    const editable =
+      !locked && !isRemote && Boolean(field.item?.children?.length || (field as any).resolveItem || this.#fallbackItemNodes(field).length)
+    const count = Array.isArray(value) ? value.length : 0
+    const max = typeof props.maxItems === 'number' ? props.maxItems : undefined
+    const min = typeof props.minItems === 'number' ? props.minItems : 0
+    const canAdd = editable && props.allowAdd !== false && (max === undefined || count < max)
+    const canRemove = editable && props.allowRemove !== false && count > min
+    const label = field.label || field.key
+    const renderItem = editable
+      ? (item: unknown, index: number) => {
+          const row = document.createElement('div')
+          row.className = 'form-list-item'
+          row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%'
+          const text = document.createElement('div')
+          const title = document.createElement('div')
+          title.className = 'form-list-item-title'
+          title.textContent = this.#itemTitle(props.itemTitle, item, index)
+          text.append(title)
+          if (typeof props.itemSubtitle === 'string') {
+            const sub = document.createElement('div')
+            sub.className = 'form-list-item-subtitle'
+            sub.style.cssText = 'font-size:0.75rem;opacity:0.7'
+            sub.textContent = this.#itemTitle(props.itemSubtitle, item, index)
+            text.append(sub)
+          }
+          const actions = document.createElement('div')
+          actions.style.cssText = 'display:inline-flex;gap:6px'
+          const edit = document.createElement('button')
+          edit.type = 'button'
+          edit.className = 'btn-action-edit'
+          edit.textContent = '✎ Edit'
+          edit.style.cssText = 'padding:2px 8px;font-size:0.75rem;cursor:pointer'
+          edit.onclick = (e) => {
+            e.stopPropagation()
+            this.#openSubformDialog(field, index)
+          }
+          actions.append(edit)
+          if (canRemove) {
+            const del = document.createElement('button')
+            del.type = 'button'
+            del.className = 'btn-action-del'
+            del.title = 'Delete Entry'
+            del.textContent = '✕'
+            del.style.cssText = 'padding:2px 6px;font-size:0.75rem;cursor:pointer;background:transparent;border:none;color:var(--ui-color-danger, oklch(0.65 0.22 25))'
+            del.onclick = (e) => {
+              e.stopPropagation()
+              this.#removeTableRow(key, index)
+            }
+            actions.append(del)
+          }
+          row.append(text, actions)
+          return row
+        }
+      : null
+
+    return html`<div class="form-list-wrapper">
+      <ui-list
+        data-key=${key}
+        aria-disabled=${disabled ? 'true' : nothing}
+        aria-readonly=${readonly ? 'true' : nothing}
+        ?inert=${disabled}
+        layout=${widget === 'cards' ? 'auto-fit' : nothing}
+        .renderItem=${renderItem}
+        .data=${items}
+        ?virtual=${isVirtual}
+        ?remote=${isRemote}
+        ?loading=${isLoading}
+        .total=${cached?.total}
+        @ui-item-click=${(e: CustomEvent<{ index: number }>) => {
+          e.stopPropagation()
+          if (editable) this.#openSubformDialog(field, e.detail.index)
+        }}
+        @ui-page-request=${(e: UIListPageRequestEvent) => this.#onFieldGetPage(key, field, e.detail)}
+      ></ui-list>
+      ${canAdd
+        ? html`<div>
+            <ui-button size="sm" variant="secondary" class="btn-list-add" @click=${() => this.#openSubformDialog(field)}>
+              ${typeof props.addLabel === 'string' ? props.addLabel : `+ Add ${label}`}
+            </ui-button>
+          </div>`
+        : nothing}
+    </div>`
   }
 
-  #renderTextareaWidget(field: StructFormField, valStr: string, props: Record<string, unknown>) {
+  #renderTextareaWidget(field: StructFormField, valStr: string, props: Record<string, unknown>, code = false) {
     const isInvalid = Boolean(this.#errorOf(fieldId(field)))
+    const placeholder = field.placeholder || (props.placeholder as string) || ''
+    const rows = Number(props.rows) > 0 ? Number(props.rows) : code ? 8 : 3
     return html`<textarea
-      class="form-textarea ${isInvalid ? 'invalid' : ''}"
+      class="form-textarea ${code ? 'form-code' : ''} ${isInvalid ? 'invalid' : ''}"
       data-key=${fieldId(field)}
-      rows=${(props.rows as number) || 3}
-      placeholder=${field.placeholder || ''}
-      ?disabled=${Boolean(props.disabled)}
+      rows=${rows}
+      cols=${Number(props.cols) > 0 ? Number(props.cols) : nothing}
+      spellcheck=${code ? 'false' : nothing}
+      data-language=${code && typeof props.language === 'string' ? props.language : nothing}
+      placeholder=${placeholder}
+      aria-label=${field.label || field.key}
+      ?disabled=${this.#editState(field).disabled}
+      ?readonly=${this.#editState(field).readonly}
       ?required=${Boolean(field.required)}
       aria-invalid=${isInvalid ? 'true' : nothing}
       .value=${valStr}
@@ -1935,21 +2231,182 @@ export class UIStructForm<
     ></textarea>`
   }
 
-  #renderInputWidget(field: StructFormField, valStr: string, props: Record<string, unknown>) {
+  /** The real `<input type>` for a text-like widget; anything unknown is plain text. */
+  #inputType(field: StructFormField, widget: string): string {
+    if (widget === 'password') return 'password'
+    if (widget === 'date') return 'date'
+    if (widget === 'datetime') return 'datetime-local'
+    if (widget === 'color') return 'color'
+    const props = field.widgetProps ?? {}
+    const wanted = props.inputType ?? props.type
+    return typeof wanted === 'string' && TEXT_INPUT_TYPES.includes(wanted) ? wanted : 'text'
+  }
+
+  #renderInputWidget(field: StructFormField, valStr: string, props: Record<string, unknown>, widget = 'text') {
+    const { disabled, readonly } = this.#editState(field)
+    const type = this.#inputType(field, widget)
+    // a colour picker has no readonly mode: it is disabled instead
+    const noReadonly = type === 'color'
     return html`<ui-input
       data-key=${fieldId(field)}
       label=${field.label || field.key}
       value=${valStr}
-      placeholder=${field.placeholder ?? ''}
-      type=${field.type ?? 'text'}
+      placeholder=${field.placeholder || (props.placeholder as string) || ''}
+      type=${type}
       ?invalid=${Boolean(this.#errorOf(fieldId(field)))}
-      ?disabled=${Boolean(props.disabled)}
+      ?disabled=${disabled || (noReadonly && readonly)}
+      ?readonly=${readonly && !noReadonly}
+      aria-readonly=${readonly && noReadonly ? 'true' : nothing}
       ?required=${Boolean(field.required)}
     ></ui-input>`
   }
 
+  #renderCheckboxWidget(field: StructFormField, value: unknown) {
+    const key = fieldId(field)
+    const { locked, readonly } = this.#editState(field)
+    const invalid = Boolean(this.#errorOf(key))
+    return html`<label class="form-check">
+      <input
+        type="checkbox"
+        data-key=${key}
+        .checked=${Boolean(value)}
+        ?disabled=${locked}
+        ?required=${Boolean(field.required)}
+        aria-readonly=${readonly ? 'true' : nothing}
+        aria-invalid=${invalid ? 'true' : nothing}
+        @change=${(e: Event) => this.setFieldValue(key, (e.target as HTMLInputElement).checked)}
+      />
+      <span class="form-check-label">${field.label || field.key}${field.required ? html`<span class="required-star" aria-hidden="true"> *</span>` : nothing}</span>
+    </label>`
+  }
+
+  #renderRadioWidget(field: StructFormField, value: unknown, props: Record<string, unknown>) {
+    const key = fieldId(field)
+    const { locked, readonly } = this.#editState(field)
+    const invalid = Boolean(this.#errorOf(key))
+    const options = this.#resolveFieldOptions(field, props)
+    return html`<fieldset
+      class="form-radio-group ${props.orientation === 'horizontal' ? 'horizontal' : ''} ${invalid ? 'invalid' : ''}"
+      role="radiogroup"
+      data-key=${key}
+      aria-label=${field.label || field.key}
+      aria-required=${field.required ? 'true' : nothing}
+      aria-readonly=${readonly ? 'true' : nothing}
+      aria-invalid=${invalid ? 'true' : nothing}
+      ?disabled=${locked}
+    >
+      ${options.map(
+        (option) => html`<label class="form-radio">
+          <input
+            type="radio"
+            name=${key}
+            value=${String(option.value)}
+            .checked=${value !== undefined && value !== null && String(value) === String(option.value)}
+            @change=${() => this.setFieldValue(key, option.value)}
+          />
+          <span>${option.label ?? option.value}</span>
+        </label>`,
+      )}
+    </fieldset>`
+  }
+
+  #renderFileWidget(field: StructFormField, value: unknown, props: Record<string, unknown>) {
+    const key = fieldId(field)
+    const { locked, readonly } = this.#editState(field)
+    const has = typeof value === 'string' && value !== ''
+    const name = this.#fileNames.get(key) ?? (has ? (/^data:([^;,]+)/.exec(value as string)?.[1] ?? 'file') : '')
+    return html`<div class="form-file">
+      <input
+        type="file"
+        data-key=${key}
+        accept=${typeof props.accept === 'string' ? props.accept : nothing}
+        ?disabled=${locked}
+        ?required=${Boolean(field.required) && !has}
+        aria-readonly=${readonly ? 'true' : nothing}
+        aria-invalid=${this.#errorOf(key) ? 'true' : nothing}
+        @change=${(e: Event) => this.#onFileChosen(key, e.target as HTMLInputElement)}
+      />
+      ${has
+        ? html`<span class="form-file-name">${name}</span>
+            ${locked
+              ? nothing
+              : html`<button
+                  type="button"
+                  class="form-file-clear"
+                  @click=${(e: Event) => {
+                    const input = (e.target as HTMLElement).closest('.form-file')?.querySelector('input')
+                    if (input) input.value = ''
+                    this.#fileNames.delete(key)
+                    this.setFieldValue(key, undefined)
+                  }}
+                >
+                  Clear
+                </button>`}`
+        : nothing}
+    </div>`
+  }
+
+  /** Display names of the files chosen in this session (a data URL does not carry one). */
+  #fileNames = new Map<string, string>()
+
+  #onFileChosen(key: string, input: HTMLInputElement): void {
+    const file = input.files?.[0]
+    if (!file) {
+      this.#fileNames.delete(key)
+      this.setFieldValue(key, undefined)
+      return
+    }
+    const reader = new FileReader()
+    reader.onload = () => {
+      this.#fileNames.set(key, file.name)
+      this.setFieldValue(key, String(reader.result))
+    }
+    reader.readAsDataURL(file)
+  }
+
+  #widgetKind(field: StructFormField): string {
+    return field.collectionView?.mode === 'combobox' ? 'combobox' : (field.widget || 'text')
+  }
+
+  /** What an `<input type=date|datetime-local>` shows for a form value (a Date, or a string). */
+  #toDateInput(value: unknown, withTime: boolean): string {
+    if (value === undefined || value === null || value === '') return ''
+    const date = value instanceof Date ? value : new Date(String(value))
+    const text = String(value)
+    if (!(value instanceof Date)) {
+      if (!withTime && /^\d{4}-\d{2}-\d{2}/.test(text)) return text.slice(0, 10)
+      if (withTime && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(text) && !/(Z|[+-]\d{2}:?\d{2})$/.test(text)) return text.slice(0, 16)
+    }
+    if (Number.isNaN(date.getTime())) return ''
+    if (!withTime) return date.toISOString().slice(0, 10) // date-only values round-trip through UTC
+    const pad = (n: number) => String(n).padStart(2, '0')
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+  }
+
+  /**
+   * What the form should hold for what a widget reported: numbers stay numbers, `s.date()` fields
+   * get a Date back (a string would fail validation), date-like strings stay strings.
+   */
+  #toModel(field: StructFormField | undefined, raw: unknown): unknown {
+    if (!field || typeof raw !== 'string') return raw
+    const widget = this.#widgetKind(field)
+    if (widget === 'number' || widget === 'stepper' || widget === 'slider' || widget === 'range') {
+      if (raw.trim() === '') return undefined
+      const n = Number(raw)
+      return Number.isNaN(n) ? raw : n
+    }
+    if (widget === 'date' || widget === 'datetime') {
+      if (field.type === 'date') {
+        if (raw === '') return undefined
+        const d = new Date(raw)
+        return Number.isNaN(d.getTime()) ? raw : d
+      }
+    }
+    return raw
+  }
+
   #renderWidget(field: StructFormField, value: unknown) {
-    const widget = field.collectionView?.mode === 'combobox' ? 'combobox' : (field.widget || 'text')
+    const widget = this.#widgetKind(field)
     const props = field.widgetProps || {}
     const valStr =
       typeof value === 'string'
@@ -1967,32 +2424,53 @@ export class UIStructForm<
         return this.#renderNumberWidget(field, valStr, props)
       case 'switch':
         return this.#renderSwitchWidget(field, value, props)
+      case 'checkbox':
+        return this.#renderCheckboxWidget(field, value)
+      case 'radio':
+        return this.#renderRadioWidget(field, value, props)
       case 'combobox':
         return this.#renderComboboxWidget(field, value, props)
+      case 'multiselect':
+        return this.#renderComboboxWidget(field, value, props, true)
       case 'select':
         return this.#renderSelectWidget(field, valStr, props)
       case 'list':
       case 'cards':
       case 'tabs':
-        return this.#renderListWidget(field, value, props)
+        return this.#renderListWidget(field, value, props, widget)
       case 'tags':
         return this.#renderTagsWidget(field, value)
       case 'textarea':
         return this.#renderTextareaWidget(field, valStr, props)
+      case 'code':
+        return this.#renderTextareaWidget(field, valStr, props, true)
+      case 'file':
+        return this.#renderFileWidget(field, value, props)
+      case 'date':
+        return this.#renderInputWidget(field, this.#toDateInput(value, false), props, widget)
+      case 'datetime':
+        return this.#renderInputWidget(field, this.#toDateInput(value, true), props, widget)
       default:
-        return this.#renderInputWidget(field, valStr, props)
+        // text, password, color, and anything unknown (a `custom` widget without children)
+        return this.#renderInputWidget(field, valStr, props, widget)
     }
   }
 
   /** Nested object: its children are edited in place, at paths below this field. */
-  #renderGroupField(field: StructFormField) {
+  #renderGroupField(field: StructFormField, cell?: Record<string, string>) {
     const label = field.label || field.key
     return html`
-      <div class="form-section form-group" part="group" data-path=${fieldId(field)}>
+      <div
+        class="form-section form-group"
+        part="group"
+        data-path=${fieldId(field)}
+        style=${cell ? styleMap(cell) : nothing}
+      >
         <h4 class="form-section-title">${label}</h4>
         ${field.description
           ? html`<p class="form-section-desc">${field.description}</p>`
           : nothing}
+        ${field.helpText ? html`<p class="form-section-desc form-section-help">${field.helpText}</p>` : nothing}
         <div class="form-section-body">
           ${(field.children ?? []).map((child: any) => this.#renderNode(child))}
         </div>
@@ -2000,14 +2478,27 @@ export class UIStructForm<
     `
   }
 
-  #renderField(field: StructFormField) {
+  /**
+   * @param cell inline style of the grid cell this field sits in (`grid-column: span N`), when it
+   *   sits in a grid; set on the field's own wrapper.
+   */
+  #renderField(field: StructFormField, cell?: Record<string, string>) {
+    // A hidden field renders nothing; its value stays in the form (and is validated by the schema).
+    if (field.hidden) return nothing
+
     if (field.children?.length && field.widget !== 'table' && field.widget !== 'list') {
-      return this.#renderGroupField(field)
+      return this.#renderGroupField(field, cell)
     }
 
+    // A derived field shows what it computes right now, not whatever was stored under its key.
+    const shown = 'derivedValue' in field ? field.derivedValue : this.#valueOf(fieldId(field))
+
     if (field.widget === 'table') {
-      return this.#renderTableWidget(field, this.#valueOf(fieldId(field)))
+      this.#placedLists.add(fieldId(field))
+      return this.#renderTableWidget(field, shown, cell)
     }
+    this.#placed.add(fieldId(field))
+    if (field.path) this.#placed.add(field.path)
 
     const cached = this.#dataSourceCache.get(fieldId(field))
     const isLoading = Boolean(cached?.loading || (field as any).loading)
@@ -2015,17 +2506,44 @@ export class UIStructForm<
     const desc = field.description
     const errorMsg = this.#errorOf(fieldId(field)) || (field.path ? this.#errorOf(field.path) : undefined)
 
+    // <ui-field> has one message line (`helper`; an error replaces it): the description, then the
+    // field's help text. The description also stays on `hint` for consumers that style it.
+    const helper = [desc, field.helpText].filter(Boolean).join(' - ')
+
+    // a checkbox carries its own label (inside the <label> that wraps the input)
+    const ownLabel = this.#widgetKind(field) === 'checkbox'
+
     return html`<ui-field
-      label=${label}
+      label=${ownLabel ? nothing : label}
       hint=${desc ?? nothing}
-      helper=${desc ?? nothing}
+      helper=${helper || nothing}
       error=${errorMsg ?? nothing}
       ?required=${Boolean(field.required)}
       ?loading=${isLoading}
       part="field"
+      style=${cell ? styleMap(cell) : nothing}
     >
-      ${this.#renderWidget(field, this.#valueOf(fieldId(field)))}
+      ${this.#renderWidget(field, shown)}
     </ui-field>`
+  }
+
+  /** `grid-column` for a child: the grid's `spans` (keyed by child key), else the field's own colSpan. */
+  #cellOf(child: any, spans: Record<string, number | string> | undefined): Record<string, string> | undefined {
+    const span = spans?.[child?.key] ?? (child?.kind === 'field' ? child.colSpan : undefined)
+    if (span === undefined || span === null || span === '') return undefined
+    const text = String(span).trim()
+    return { 'grid-column': /^\d+$/.test(text) ? `span ${text}` : text }
+  }
+
+  /** `grid-template-columns`: a count (3 or "3"), or any template ("1fr 2fr", "repeat(...)"). */
+  #columnsOf(columns: unknown): string {
+    if (columns === undefined || columns === null || columns === '') return 'repeat(2, minmax(0, 1fr))'
+    const text = String(columns).trim()
+    return /^\d+$/.test(text) ? `repeat(${text}, minmax(0, 1fr))` : text
+  }
+
+  #panelTitle(panel: any): string {
+    return panel.options?.title || panel.options?.label || panel.label || panel.key
   }
 
   #renderLayoutNode(node: any): unknown {
@@ -2038,32 +2556,92 @@ export class UIStructForm<
         return html`
           <div
             class="form-row"
-            style=${options.gap ? `gap: ${options.gap};` : ''}
+            style=${styleMap({
+              ...(options.gap ? { gap: String(options.gap) } : {}),
+              ...(options.align ? { 'align-items': String(options.align) } : {}),
+            })}
           >
             ${children.map((child: any) => this.#renderNode(child))}
           </div>
         `
-      case 'grid': {
-        const cols = options.columns || 2
+      case 'grid':
         return html`
           <div
             class="form-grid"
-            style="grid-template-columns: repeat(${cols}, minmax(0, 1fr)); ${options.gap ? `gap: ${options.gap};` : ''}"
+            style=${styleMap({
+              'grid-template-columns': this.#columnsOf(options.columns),
+              ...(options.gap ? { gap: String(options.gap) } : {}),
+              ...(options.align ? { 'align-items': String(options.align) } : {}),
+            })}
           >
-            ${children.map((child: any) => this.#renderNode(child))}
+            ${children.map((child: any) => this.#renderNode(child, this.#cellOf(child, options.spans), true))}
           </div>
         `
-      }
-      case 'section':
+      case 'section': {
+        const title = options.title || options.label
         return html`
           <div class="form-section">
-            ${options.title ? html`<h4 class="form-section-title">${options.title}</h4>` : nothing}
+            ${title ? html`<h4 class="form-section-title">${title}</h4>` : nothing}
             ${options.description ? html`<p class="form-section-desc">${options.description}</p>` : nothing}
             <div class="form-section-body">
               ${children.map((child: any) => this.#renderNode(child))}
             </div>
           </div>
         `
+      }
+      case 'accordion': {
+        const containerId = node.id ?? node.path ?? node.key
+        return html`
+          <ui-accordion class="form-accordion" part="accordion" multiple>
+            ${children.map((panel: any) => {
+              // The controller owns which panels are open, so it survives any re-render.
+              const open = Boolean(this.#controller?.isOpen(containerId, panel.key))
+              const body =
+                panel.kind === 'layout' ? (panel.children ?? []) : [panel]
+              return html`
+                <ui-accordion-item
+                  data-panel=${panel.key}
+                  title=${this.#panelTitle(panel)}
+                  .open=${live(open)}
+                  @ui-toggle=${(e: CustomEvent<{ open: boolean }>) => {
+                    e.stopPropagation()
+                    if (e.target !== e.currentTarget) return
+                    this.#controller?.setOpen(containerId, panel.key, e.detail.open)
+                  }}
+                >
+                  <div class="form-accordion-body">
+                    ${panel.kind === 'layout' && panel.options?.description
+                      ? html`<p class="form-section-desc">${panel.options.description}</p>`
+                      : nothing}
+                    ${body.map((child: any) => this.#renderNode(child))}
+                  </div>
+                </ui-accordion-item>
+              `
+            })}
+          </ui-accordion>
+        `
+      }
+      case 'split': {
+        const vertical = options.orientation === 'vertical'
+        const ratio: unknown[] = Array.isArray(options.ratio) ? options.ratio : []
+        return html`
+          <div
+            class="form-split ${vertical ? 'vertical' : 'horizontal'}"
+            part="split"
+            style=${styleMap(options.gap ? { gap: String(options.gap) } : {})}
+          >
+            ${children.map((pane: any, index: number) => {
+              // `flex: <ratio> 1 0` splits the free width in proportion to the ratio. A stacked
+              // split has no height to share out, so its panes just follow each other.
+              const share = Number(ratio[index])
+              const flex = !vertical && Number.isFinite(share) && share > 0 ? `${share} 1 0%` : vertical ? '' : '1 1 0%'
+              return html`<div class="form-split-pane" data-pane=${pane.key} style=${styleMap(flex ? { flex } : {})}>
+                ${this.#renderNode(pane)}
+              </div>`
+            })}
+          </div>
+        `
+      }
       case 'steps':
       case 'wizard': {
         const containerKey = node.id ?? node.path ?? node.key
@@ -2163,7 +2741,7 @@ export class UIStructForm<
               }}
             >
               ${children.map((tabNode: any) => {
-                const title = tabNode.options?.title || tabNode.label || tabNode.key
+                const title = this.#panelTitle(tabNode)
                 const isActive = tabNode.key === (activeChild?.key)
                 return html`
                   <ui-tab
@@ -2230,6 +2808,11 @@ export class UIStructForm<
             </ui-button>
           </div>
         `
+      case 'slot': {
+        // what the consumer put in the light DOM with slot="<name>"
+        const nodes = this.#slots.get(String(desc.slotName ?? node.key)) ?? []
+        return nodes.length > 0 ? html`<div class="form-slot" data-slot=${String(desc.slotName ?? node.key)}>${nodes}</div>` : nothing
+      }
       case 'computedDisplay':
         return html`
           <div class="form-computed-box">
@@ -2242,19 +2825,24 @@ export class UIStructForm<
     }
   }
 
-  #renderNode(node: any): unknown {
+  /** @param cell grid cell style, when the node is a child of a `grid` layout. */
+  #renderNode(node: any, cell?: Record<string, string>, inGrid = false): unknown {
     if (!node || typeof node !== 'object') return nothing
 
+    if (node.kind === 'field') {
+      return this.#renderField(node, cell)
+    }
+
+    // Non-field children need a wrapper to carry their grid cell.
+    const wrap = (content: unknown) =>
+      cell && inGrid ? html`<div class="form-cell" style=${styleMap(cell)}>${content}</div>` : content
+
     if (node.kind === 'layout') {
-      return this.#renderLayoutNode(node)
+      return wrap(this.#renderLayoutNode(node))
     }
 
     if (node.kind === 'ui_only') {
-      return this.#renderUIOnlyNode(node)
-    }
-
-    if (node.kind === 'field') {
-      return this.#renderField(node)
+      return wrap(this.#renderUIOnlyNode(node))
     }
 
     return nothing
@@ -2270,8 +2858,15 @@ export class UIStructForm<
         )
       : false
 
+    this.#placed.clear()
+    this.#placedLists.clear()
+    // rendered first: it is what records which errors found a place
+    const body = tree ? tree.nodes.map((node: any) => this.#renderNode(node)) : nothing
+    const unplaced = this.#unplacedErrors()
+
     return html`
       <form
+        novalidate
         class="struct-form-root ${this.bordered ? 'bordered' : ''} ${this.dense ? 'dense' : ''} ${this.isFetching ? 'fetching' : ''}"
         aria-label=${this.ariaLabel || nothing}
         aria-busy=${this.isFetching ? 'true' : nothing}
@@ -2286,8 +2881,15 @@ export class UIStructForm<
             </div>`
           : nothing}
         ${this.#headerNodes.length > 0 ? this.#headerNodes : nothing}
+        ${unplaced.length > 0
+          ? html`<ui-alert variant="danger" role="alert" tabindex="-1" title="Please correct the form" class="form-error-summary">
+              <ul class="step-error-list">
+                ${unplaced.map((message) => html`<li>${message}</li>`)}
+              </ul>
+            </ui-alert>`
+          : nothing}
         <div class="form-fields-container layout-${layout}">
-          ${tree ? tree.nodes.map((node: any) => this.#renderNode(node)) : nothing}
+          ${body}
         </div>
         ${!hasSteps && (this.submitLabel || this.#actionNodes.length > 0)
           ? html`
