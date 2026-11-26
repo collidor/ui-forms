@@ -3,6 +3,14 @@ name: Release
 on:
   push:
     branches: [main]
+  # Publish a release that exists but never reached npm (a failed publish cannot be retried by re-running
+  # the job: the release flag only exists in the run that created the release). Run it from `main` and
+  # give it the tag, e.g. v1.0.0. It lives in this file because npm's Trusted Publisher names the workflow.
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Tag to publish, e.g. v1.0.0
+        required: true
 
 permissions:
   contents: write
@@ -17,6 +25,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: ${{ inputs.ref || github.ref }}
 
       # Same temporary sibling checkouts as ci.yml; remove them together.
       - uses: actions/checkout@v4
@@ -48,6 +57,7 @@ jobs:
       - run: pnpm e2e
 
       - name: Semantic Release
+        if: github.event_name == 'push'
         run: npx semantic-release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -59,7 +69,15 @@ jobs:
       # Not continue-on-error: a failed publish must fail the run, not pass quietly.
       - name: Publish to npm
         run: |
-          if [ -f .release_flag ]; then
+          VERSION=$(node -p "require('./package.json').version")
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            # publish the checked-out tag, unless that version is already on npm
+            if npm view "@collidor/ui-forms@$VERSION" version >/dev/null 2>&1; then
+              echo "@collidor/ui-forms@$VERSION is already on npm, nothing to do."
+            else
+              npm publish --provenance --access public
+            fi
+          elif [ -f .release_flag ]; then
             npm publish --provenance --access public
           else
             echo "No release flag found, skipping publish."
