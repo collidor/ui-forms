@@ -81,8 +81,14 @@ Each widget, with the node settings it honours (`hidden` always means "render no
 | `tags` | chips + text input | input disabled, no remove buttons | no input, no remove buttons, chips shown | `maxTags` stops adding (the input disappears when full), `creatable: false` removes the input |
 | `file` | native `<input type="file">` | `disabled` | `disabled` + `aria-readonly` | the chosen file is stored as a **data URL string**; the name is shown next to a Clear button (reloaded values show the MIME type, a data URL carries no name) |
 | `list`, `cards`, `tabs` (as a field widget) | `<ui-list>` with Add / Edit / Delete through the row dialog | `inert` + `aria-disabled`, display only | `aria-readonly`, display only | `allowAdd`, `allowRemove`, `addLabel`, `maxItems` (hides Add when reached), `minItems` (hides Delete at the minimum), `itemTitle` / `itemSubtitle` (a property name or a `{name}` template). `cards` uses the auto-fit layout. Lists that are remote, or whose rows have no fields, stay display only |
+| `keyvalue` (a record: `s.record(..)`, or `f.keyValue()`) | rows of a key `<ui-input>`, a value editor and a remove button, plus an add button | all controls disabled, no add / remove | key and text inputs readonly; number / switch values `disabled` + `aria-readonly`; no add / remove | the value editor follows `widgetProps.valueKind`: `string` an input, `number` a number input, `boolean` a switch, anything else a JSON text input (invalid JSON keeps the text, marks the row, and writes nothing). The WHOLE record is written on each valid change (a key is never turned into a path, so `a.b` and `x[0]` are fine). Renaming keeps the entry's position; an empty or duplicate key is marked and not written (the form keeps the last good record). A validation issue for an entry shows at its row, an issue of the field above the rows. `keyPlaceholder`, `valuePlaceholder`, `addLabel` (default "Add entry") |
+| list of records (`s.array(s.record(..))`) | one inline card per row with the key / value editor, Remove, and an Add button | no add / remove | same | not routed through the row dialog (a record has no fixed fields). `allowAdd`, `allowRemove`, `addLabel`, and `minItems` / `maxItems` from the widget config or the schema's own bounds; a new row is `{}` |
 | `table` | `<ui-table>` + row dialog | no add / edit / delete; row click opens nothing | same | `columns`, `aggregations`, `sortable`, `allowAdd`, `allowRemove`, `addLabel`, `maxItems`, `minItems`, `virtual`, `remote`. **Not applied:** `inlineEdit`, `reorderable`, `paginate`, `pageSize` (the table has no inline editing, and its page-relative row indexes would break edit / delete) |
 | nested struct (a field with children) | a titled group | each child follows its own settings | | `hidden` hides the whole group |
+
+Writing a value a field already holds (equal primitives, dates, arrays and plain objects) is a no-op: no controller write,
+no `ui-form-change`, and no refetch of the data sources that depend on it. A widget that reports the same value twice
+(on input, then again on blur) therefore costs one change and one request.
 
 The form element is `novalidate`: the browser never blocks a submit on a `required` control, struct's error text does.
 
@@ -165,3 +171,8 @@ pnpm test        # unit tests (vitest + jsdom)
 pnpm e2e         # browser tests (Playwright, uses your installed Google Chrome)
 pnpm typecheck
 ```
+
+`pnpm e2e` runs Chrome only. CI runs Chrome, Firefox and WebKit; to do the same locally install the two builds
+(`pnpm exec playwright install firefox webkit`) and set `E2E_BROWSERS=all` (or a list: `E2E_BROWSERS=chrome,webkit`).
+If you already have a build of another revision, point at it with `E2E_FIREFOX_PATH` / `E2E_WEBKIT_PATH`.
+

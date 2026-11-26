@@ -1,6 +1,7 @@
 import type { Locator, Page } from '@playwright/test'
 import {
   addRow,
+  clearEvents,
   control,
   editRow,
   expect,
@@ -61,16 +62,29 @@ test.describe('8. data source (nested objects)', () => {
     const form = formAt(page)
     const before = (await calls(page)).length
 
+    await clearEvents(page)
     await control(form, 'country').first().fill('IT')
-    await expect.poll(async () => (await calls(page)).length).toBeGreaterThan(before)
-    expect((await calls(page)).at(-1)).toEqual({ key: 'cities', country: 'IT' })
+    await control(form, 'country').first().blur() // the blur `ui-change` repeats the value just typed
+    await expect.poll(async () => (await calls(page)).length).toBe(before + 1)
     await expect(await open(widget(form, 'shipFrom.city'))).toHaveText(['Rome', 'Milan'])
-    // shipTo still offers its own cities and was not asked again. (Every new request is for IT;
-    // the count is not pinned because the blur `ui-change` that follows typing repeats the fetch.)
+    // shipTo still offers its own cities and was not asked again
     await expect(await open(widget(form, 'shipTo.city'))).toHaveText(['Paris', 'Lyon'])
-    const fresh = (await calls(page)).slice(before)
-    expect(fresh.length).toBeGreaterThan(0)
-    expect(fresh.every((c) => c.country === 'IT')).toBe(true)
+    // exactly ONE request for the value typed, exactly one change event for it
+    expect((await calls(page)).slice(before)).toEqual([{ key: 'cities', country: 'IT' }])
+    expect((await getEvents(page, 'ui-form-change')).map((e) => e.detail.fieldKey)).toEqual(['shipFrom.country'])
+  })
+
+  test('typing a value a key at a time fetches once per distinct value, and blur adds nothing', async ({ page }) => {
+    await mountScenario(page, 'datasource')
+    const form = formAt(page)
+    const input = control(form, 'country').nth(1)
+    await input.pressSequentially('FR')
+    await input.blur()
+    await expect.poll(async () => (await calls(page)).map((c) => c.country)).toContain('FR')
+    await expect(await open(widget(form, 'shipTo.city'))).toHaveText(['Paris', 'Lyon'])
+    // "F" is a request of its own, "FR" another; the blur repeated nothing
+    expect((await calls(page)).map((c) => c.country)).toEqual(['F', 'FR'])
+    expect((await getEvents(page, 'ui-form-change')).map((e) => e.detail.fieldValue)).toEqual(['F', 'FR'])
   })
 
   test('picking an option stores its value under the full path; changing the parent resets only its own child', async ({ page }) => {

@@ -1,6 +1,7 @@
 import { html, nothing, unsafeCSS, type CSSResultGroup, type PropertyDeclarations, type PropertyValues } from 'lit'
 import { live } from 'lit/directives/live.js'
 import { styleMap } from 'lit/directives/style-map.js'
+import { repeat } from 'lit/directives/repeat.js'
 import {
   UIElement,
   adoptLightStyles,
@@ -43,6 +44,35 @@ import {
 
 export type { StructFormWidgetType, StructFormField } from './sources.ts'
 export type { StructFormChangeEventDetail, StructFormSubmitEventDetail }
+
+/** Structural equality for form values: primitives, dates, arrays and plain objects. */
+interface KvRow {
+  id: number
+  key: string
+  /** The typed value (for the JSON kind, the parsed text). */
+  value: unknown
+  /** The JSON kind keeps what the user typed, valid or not. */
+  text: string
+  touched: boolean
+  jsonInvalid: boolean
+  message?: string
+}
+
+function sameValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime()
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((item, i) => sameValue(item, b[i]))
+  }
+  if (
+    a && b && typeof a === 'object' && typeof b === 'object' &&
+    Object.getPrototypeOf(a) === Object.prototype && Object.getPrototypeOf(b) === Object.prototype
+  ) {
+    const keys = Object.keys(a as object)
+    return keys.length === Object.keys(b as object).length && keys.every((k) => k in (b as object) && sameValue((a as any)[k], (b as any)[k]))
+  }
+  return false
+}
 
 const TEXT_INPUT_TYPES = ['text', 'email', 'url', 'password', 'tel', 'search']
 
@@ -678,6 +708,60 @@ ui-struct-form .form-file-name {
   font-weight: 600;
 }
 
+ui-struct-form .form-keyvalue {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-2xs, 0.382em);
+  width: 100%;
+}
+
+ui-struct-form .kv-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+  gap: var(--ui-space-2xs, 0.382em);
+  align-items: start;
+}
+
+ui-struct-form .kv-row-message {
+  grid-column: 1 / -1;
+  font-size: 0.75rem;
+  color: var(--ui-color-danger, oklch(0.65 0.22 25));
+}
+
+ui-struct-form .kv-remove,
+ui-struct-form .btn-record-remove {
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  padding: 0.4em 0.6em;
+  color: var(--ui-color-danger, oklch(0.65 0.22 25));
+}
+
+ui-struct-form .form-record-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-xs, 0.618em);
+  width: 100%;
+}
+
+ui-struct-form .form-record-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-2xs, 0.382em);
+  padding: var(--ui-space-xs, 0.618em);
+  border: 1px solid var(--ui-color-border-subtle, oklch(0.32 0.03 260 / 0.7));
+  border-radius: var(--ui-radius-sm, 0.146em);
+}
+
+ui-struct-form .form-record-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--ui-color-text-muted, oklch(0.70 0.02 260));
+}
+
 ui-struct-form .form-list-wrapper {
   display: flex;
   flex-direction: column;
@@ -996,6 +1080,8 @@ export class UIStructForm<
    */
   #placed = new Set<string>()
   #placedLists = new Set<string>()
+  /** Records and lists of records: they show the errors of every entry below their path. */
+  #placedRecords = new Set<string>()
 
   /** Messages that have no field to show them: a form-level refinement, a field nothing renders. */
   #unplacedErrors(): string[] {
@@ -1003,6 +1089,7 @@ export class UIStructForm<
     for (const [path, messages] of Object.entries(this.#controller?.getErrors() ?? {})) {
       if (this.#placed.has(path)) continue
       if ([...this.#placedLists].some((list) => path === list || path.startsWith(`${list}[`))) continue
+      if ([...this.#placedRecords].some((base) => path.startsWith(`${base}.`) || path.startsWith(`${base}[`))) continue
       const label = path === '_root' ? undefined : this.#controller?.findField(path)?.label
       for (const message of messages) out.push(label ? `${label}: ${message}` : message)
     }
@@ -1030,6 +1117,10 @@ export class UIStructForm<
       this.#pendingValues = setAt(this.#pendingValues, key, value)
       return
     }
+    // Writing what is already there changes nothing, so it must not look like a change: no
+    // `ui-form-change`, and no refetch of the fields that depend on this one. (A widget reports
+    // the same value more than once: on input, then again on blur.)
+    if (sameValue(this.#valueOf(key), value)) return
     this.#controller.setValue(key, value)
     this.#syncFields()
   }
@@ -1736,8 +1827,7 @@ export class UIStructForm<
     const locked = this.#editState(field).locked
     // `allowAdd`, `allowRemove`, `addLabel`, `maxItems` and `minItems` shape what is offered
     const count = Array.isArray(value) ? value.length : 0
-    const maxItems = typeof props.maxItems === 'number' ? props.maxItems : undefined
-    const minItems = typeof props.minItems === 'number' ? props.minItems : 0
+    const { min: minItems, max: maxItems } = this.#itemBounds(field, props)
     const canAdd = !locked && props.allowAdd !== false && (maxItems === undefined || count < maxItems)
     const canRemove = props.allowRemove !== false && count > minItems
     const aggregations = Array.isArray(props.aggregations)
@@ -1816,7 +1906,6 @@ export class UIStructForm<
     return html`
       <div
         class="form-table-wrapper ${tableErrors.length ? 'invalid' : ''}"
-        part="table-container"
         tabindex=${tableErrors.length ? '-1' : nothing}
         aria-invalid=${tableErrors.length ? 'true' : nothing}
         aria-disabled=${this.#editState(field).disabled ? 'true' : nothing}
@@ -1851,7 +1940,7 @@ export class UIStructForm<
         <ui-table
           .columns=${tableColumns}
           .data=${rows}
-          ?virtual=${Boolean(field.virtual?.enabled ?? field.virtual ?? props.virtual)}
+          .virtual=${this.#virtualOf(field, props)}
           ?remote=${Boolean(field.dataSource || props.remote)}
           ?loading=${Boolean(cached?.loading || props.loading)}
           .total=${cached?.total ?? (props.total as number | undefined)}
@@ -1903,6 +1992,274 @@ export class UIStructForm<
           : nothing}
       </div>
     `
+  }
+
+  /** `minItems` / `maxItems` of a list: the widget config first, else the schema's own bounds. */
+  #itemBounds(field: StructFormField, props: Record<string, unknown>): { min: number; max: number | undefined } {
+    const descriptor = (field as any).descriptor as { minItems?: number; maxItems?: number } | undefined
+    const min = typeof props.minItems === 'number' ? props.minItems : descriptor?.minItems
+    const max = typeof props.maxItems === 'number' ? props.maxItems : descriptor?.maxItems
+    return { min: min ?? 0, max }
+  }
+
+  // --- records (key / value editor) ---------------------------------------------------------
+  //
+  // A record is edited as rows of (key, value). The rows are a draft: a row with an empty or
+  // duplicate key, or a value that is not valid JSON, is marked and NOT written; the form keeps the
+  // last record that was fine. Every valid change writes the WHOLE record with one setFieldValue,
+  // so no path is ever built from a key (keys may contain '.' or '[').
+
+  #kvStates = new Map<string, { last: Record<string, unknown> | undefined; rows: KvRow[] }>()
+  #kvSeq = 0
+
+  #kvKind(kind: unknown): 'string' | 'number' | 'boolean' | 'json' {
+    return kind === 'string' || kind === 'number' || kind === 'boolean' ? kind : 'json'
+  }
+
+  #kvNewRow(key: string, value: unknown, kind: 'string' | 'number' | 'boolean' | 'json'): KvRow {
+    const text = kind === 'json' ? (value === undefined ? '' : (JSON.stringify(value) ?? '')) : ''
+    return { id: ++this.#kvSeq, key, value, text, touched: false, jsonInvalid: false }
+  }
+
+  #kvState(base: string, record: unknown, kind: 'string' | 'number' | 'boolean' | 'json') {
+    const current =
+      record && typeof record === 'object' && !Array.isArray(record) ? (record as Record<string, unknown>) : undefined
+    let state = this.#kvStates.get(base)
+    // what the form holds is the truth: a draft is kept only while the form still has the record
+    // it was last in step with
+    if (!state || !sameValue(state.last, current)) {
+      state = { last: current, rows: Object.entries(current ?? {}).map(([k, v]) => this.#kvNewRow(k, v, kind)) }
+      this.#kvStates.set(base, state)
+    }
+    return state
+  }
+
+  #kvCommit(base: string, state: { last: Record<string, unknown> | undefined; rows: KvRow[] }): void {
+    const seen = new Set<string>()
+    let ok = true
+    for (const row of state.rows) {
+      row.message = undefined
+      if (row.key === '') {
+        if (row.touched) row.message = 'Key is required'
+        ok = false
+      } else if (seen.has(row.key)) {
+        row.message = 'Duplicate key'
+        ok = false
+      } else seen.add(row.key)
+      if (row.jsonInvalid) {
+        row.message ??= 'Not valid JSON'
+        ok = false
+      }
+    }
+    if (ok) {
+      const record = Object.fromEntries(state.rows.map((row) => [row.key, row.value]))
+      state.last = record
+      this.setFieldValue(base, record)
+    }
+    this.requestUpdate()
+  }
+
+  #kvEdit(
+    base: string,
+    state: { last: Record<string, unknown> | undefined; rows: KvRow[] },
+    row: KvRow,
+    change: Partial<KvRow>,
+  ): void {
+    Object.assign(row, change, { touched: true })
+    this.#kvCommit(base, state)
+  }
+
+  /**
+   * The rows of one record, at `base` (the path of the record in the form's values).
+   * `label` names the controls for assistive technology.
+   */
+  #renderKeyValueEditor(
+    field: StructFormField,
+    base: string,
+    record: unknown,
+    kind: unknown,
+    label: string,
+  ) {
+    const valueKind = this.#kvKind(kind)
+    const props = field.widgetProps || {}
+    const { disabled, readonly, locked } = this.#editState(field)
+    const state = this.#kvState(base, record, valueKind)
+    this.#placedRecords.add(base)
+    const errors = this.#controller?.getErrors() ?? {}
+    const keyPlaceholder = typeof props.keyPlaceholder === 'string' ? props.keyPlaceholder : 'Key'
+    const valuePlaceholder = typeof props.valuePlaceholder === 'string' ? props.valuePlaceholder : valueKind === 'json' ? 'JSON value' : 'Value'
+    const mutate = (row: KvRow, change: Partial<KvRow>) => this.#kvEdit(base, state, row, change)
+
+    const valueEditor = (row: KvRow, i: number) => {
+      const name = `${label} value ${i + 1}`
+      if (valueKind === 'number') {
+        return html`<ui-number-input
+          class="kv-value"
+          label=${name}
+          .value=${Number(row.value ?? 0)}
+          ?disabled=${locked}
+          aria-readonly=${readonly ? 'true' : nothing}
+          @ui-input=${(e: CustomEvent<{ value: number }>) => {
+            e.stopPropagation()
+            if (typeof e.detail.value === 'number' && !Number.isNaN(e.detail.value)) mutate(row, { value: e.detail.value })
+          }}
+          @ui-change=${(e: Event) => e.stopPropagation()}
+        ></ui-number-input>`
+      }
+      if (valueKind === 'boolean') {
+        return html`<ui-switch
+          class="kv-value"
+          aria-label=${name}
+          ?checked=${row.value === true}
+          ?disabled=${locked}
+          aria-readonly=${readonly ? 'true' : nothing}
+          @ui-change=${(e: CustomEvent<{ checked: boolean }>) => {
+            e.stopPropagation()
+            mutate(row, { value: Boolean(e.detail.checked) })
+          }}
+        ></ui-switch>`
+      }
+      const json = valueKind === 'json'
+      return html`<ui-input
+        class="kv-value"
+        label=${name}
+        placeholder=${valuePlaceholder}
+        .value=${json ? row.text : String(row.value ?? '')}
+        ?invalid=${row.jsonInvalid}
+        ?disabled=${disabled}
+        ?readonly=${readonly}
+        @ui-input=${(e: CustomEvent<{ value: string }>) => {
+          e.stopPropagation()
+          const text = String(e.detail.value ?? '')
+          if (!json) return mutate(row, { value: text })
+          try {
+            mutate(row, { text, value: JSON.parse(text), jsonInvalid: false })
+          } catch {
+            mutate(row, { text, jsonInvalid: true })
+          }
+        }}
+        @ui-change=${(e: Event) => e.stopPropagation()}
+      ></ui-input>`
+    }
+
+    return html`<div class="form-keyvalue" data-kv=${base}>
+      ${repeat(
+        state.rows,
+        (row) => row.id,
+        (row, i) => {
+          // what validation said about this entry (its path ends with the key, whatever the key holds)
+          const issue = errors[`${base}.${row.key}`]?.[0]
+          const message = row.message ?? issue
+          return html`<div class="kv-row" data-kv-row=${i}>
+            <ui-input
+              class="kv-key"
+              label=${`${label} key ${i + 1}`}
+              placeholder=${keyPlaceholder}
+              .value=${row.key}
+              ?invalid=${Boolean(message) && (row.message === 'Key is required' || row.message === 'Duplicate key')}
+              ?disabled=${disabled}
+              ?readonly=${readonly}
+              @ui-input=${(e: CustomEvent<{ value: string }>) => {
+                e.stopPropagation()
+                mutate(row, { key: String(e.detail.value ?? '') })
+              }}
+              @ui-change=${(e: Event) => e.stopPropagation()}
+            ></ui-input>
+            ${valueEditor(row, i)}
+            ${locked
+              ? nothing
+              : html`<button
+                  type="button"
+                  class="kv-remove"
+                  title="Remove entry"
+                  aria-label=${`Remove ${label} entry ${i + 1}`}
+                  @click=${() => {
+                    state.rows.splice(i, 1)
+                    this.#kvCommit(base, state)
+                  }}
+                >
+                  ✕
+                </button>`}
+            ${message ? html`<div class="kv-row-message" role="alert">${message}</div>` : nothing}
+          </div>`
+        },
+      )}
+      ${locked
+        ? nothing
+        : html`<div>
+            <ui-button
+              size="sm"
+              variant="secondary"
+              class="kv-add"
+              @click=${() => {
+                state.rows.push(this.#kvNewRow('', valueKind === 'number' ? 0 : valueKind === 'boolean' ? false : valueKind === 'string' ? '' : undefined, valueKind))
+                this.requestUpdate()
+              }}
+            >
+              ${typeof props.addLabel === 'string' ? props.addLabel : 'Add entry'}
+            </ui-button>
+          </div>`}
+    </div>`
+  }
+
+  #renderKeyValueWidget(field: StructFormField, value: unknown, props: Record<string, unknown>) {
+    const key = fieldId(field)
+    const own = this.#errorOf(key)
+    return html`${own ? html`<div class="error-text kv-field-error" role="alert">${own}</div>` : nothing}
+    ${this.#renderKeyValueEditor(field, key, value, props.valueKind, field.label || field.key)}`
+  }
+
+  /** A list whose rows are records: each row is edited inline, as a card holding a key / value editor. */
+  #renderRecordList(field: StructFormField, value: unknown, props: Record<string, unknown>) {
+    const key = fieldId(field)
+    const items = Array.isArray(value) ? value : []
+    const { locked } = this.#editState(field)
+    const { min, max } = this.#itemBounds(field, props)
+    const canAdd = !locked && props.allowAdd !== false && (max === undefined || items.length < max)
+    const canRemove = !locked && props.allowRemove !== false && items.length > min
+    const label = field.label || field.key
+    const kind = (field.item?.widgetProps as Record<string, unknown> | undefined)?.valueKind
+    this.#placedRecords.add(key)
+    return html`<div class="form-record-list" data-kv-list=${key}>
+      ${items.map(
+        (item, i) => html`<div class="form-record-card" data-row=${i}>
+          <div class="form-record-head">
+            <span>${label} ${i + 1}</span>
+            ${canRemove
+              ? html`<button
+                  type="button"
+                  class="btn-record-remove"
+                  title="Remove"
+                  aria-label=${`Remove ${label} ${i + 1}`}
+                  @click=${() => this.setFieldValue(key, items.filter((_, j) => j !== i))}
+                >
+                  ✕
+                </button>`
+              : nothing}
+          </div>
+          ${this.#renderKeyValueEditor(field, `${key}[${i}]`, item, kind, `${label} ${i + 1}`)}
+        </div>`,
+      )}
+      ${canAdd
+        ? html`<div>
+            <ui-button size="sm" variant="secondary" class="btn-record-add" @click=${() => this.setFieldValue(key, [...items, {}])}>
+              ${typeof props.addLabel === 'string' ? props.addLabel : `+ Add ${label}`}
+            </ui-button>
+          </div>`
+        : nothing}
+    </div>`
+  }
+
+  /**
+   * The virtual-scroll setting for a table, list or combobox, as the UI components take it: `false`,
+   * `true`, or a config object. It has to be set as a property: as an attribute these components
+   * parse it as JSON, get nothing, and fail.
+   */
+  #virtualOf(field: StructFormField, props: Record<string, unknown>): boolean | Record<string, unknown> {
+    const config = field.virtual ?? props.virtual
+    if (config === undefined || config === null || config === false) return false
+    if (typeof config === 'object') return (config as { enabled?: boolean }).enabled === false ? false : (config as Record<string, unknown>)
+    return Boolean(config)
   }
 
   #renderTagsWidget(field: StructFormField, value: unknown) {
@@ -2034,8 +2391,7 @@ export class UIStructForm<
     const key = fieldId(field)
     const cached = this.#dataSourceCache.get(key)
     const options = this.#resolveFieldOptions(field, props)
-    const isVirtual = Boolean(field.virtual?.enabled ?? field.virtual ?? props.virtual)
-    const virtualConfig = field.virtual ?? props.virtual ?? isVirtual
+    const virtualConfig = this.#virtualOf(field, props)
     const isRemote = Boolean(field.dataSource || props.remote)
     const isLoading = Boolean(cached?.loading || props.loading)
     const totalCount = cached?.total ?? (props.total as number | undefined)
@@ -2110,6 +2466,9 @@ export class UIStructForm<
     props: Record<string, unknown>,
     widget: string,
   ) {
+    if (field.item?.widget === 'keyvalue' || field.item?.type === 'record') {
+      return this.#renderRecordList(field, value, props)
+    }
     const key = fieldId(field)
     const cached = this.#dataSourceCache.get(key)
     const items =
@@ -2118,7 +2477,6 @@ export class UIStructForm<
         : Array.isArray(value)
           ? value
           : []
-    const isVirtual = Boolean(field.virtual?.enabled ?? field.virtual ?? props.virtual)
     const isRemote = Boolean(field.dataSource || props.remote)
     const isLoading = Boolean(cached?.loading || props.loading)
     const { disabled, readonly, locked } = this.#editState(field)
@@ -2128,8 +2486,7 @@ export class UIStructForm<
     const editable =
       !locked && !isRemote && Boolean(field.item?.children?.length || (field as any).resolveItem || this.#fallbackItemNodes(field).length)
     const count = Array.isArray(value) ? value.length : 0
-    const max = typeof props.maxItems === 'number' ? props.maxItems : undefined
-    const min = typeof props.minItems === 'number' ? props.minItems : 0
+    const { min, max } = this.#itemBounds(field, props)
     const canAdd = editable && props.allowAdd !== false && (max === undefined || count < max)
     const canRemove = editable && props.allowRemove !== false && count > min
     const label = field.label || field.key
@@ -2189,7 +2546,7 @@ export class UIStructForm<
         layout=${widget === 'cards' ? 'auto-fit' : nothing}
         .renderItem=${renderItem}
         .data=${items}
-        ?virtual=${isVirtual}
+        .virtual=${this.#virtualOf(field, props)}
         ?remote=${isRemote}
         ?loading=${isLoading}
         .total=${cached?.total}
@@ -2440,6 +2797,8 @@ export class UIStructForm<
         return this.#renderListWidget(field, value, props, widget)
       case 'tags':
         return this.#renderTagsWidget(field, value)
+      case 'keyvalue':
+        return this.#renderKeyValueWidget(field, value, props)
       case 'textarea':
         return this.#renderTextareaWidget(field, valStr, props)
       case 'code':
@@ -2462,7 +2821,6 @@ export class UIStructForm<
     return html`
       <div
         class="form-section form-group"
-        part="group"
         data-path=${fieldId(field)}
         style=${cell ? styleMap(cell) : nothing}
       >
@@ -2517,10 +2875,9 @@ export class UIStructForm<
       label=${ownLabel ? nothing : label}
       hint=${desc ?? nothing}
       helper=${helper || nothing}
-      error=${errorMsg ?? nothing}
+      error=${this.#widgetKind(field) === 'keyvalue' ? nothing : (errorMsg ?? nothing)}
       ?required=${Boolean(field.required)}
       ?loading=${isLoading}
-      part="field"
       style=${cell ? styleMap(cell) : nothing}
     >
       ${this.#renderWidget(field, shown)}
@@ -2592,7 +2949,7 @@ export class UIStructForm<
       case 'accordion': {
         const containerId = node.id ?? node.path ?? node.key
         return html`
-          <ui-accordion class="form-accordion" part="accordion" multiple>
+          <ui-accordion class="form-accordion" multiple>
             ${children.map((panel: any) => {
               // The controller owns which panels are open, so it survives any re-render.
               const open = Boolean(this.#controller?.isOpen(containerId, panel.key))
@@ -2627,7 +2984,6 @@ export class UIStructForm<
         return html`
           <div
             class="form-split ${vertical ? 'vertical' : 'horizontal'}"
-            part="split"
             style=${styleMap(options.gap ? { gap: String(options.gap) } : {})}
           >
             ${children.map((pane: any, index: number) => {
@@ -2652,7 +3008,7 @@ export class UIStructForm<
         const isLast = stepIndex === stepsList.length - 1
 
         return html`
-          <div class="form-steps-container" part="steps">
+          <div class="form-steps-container">
             <ui-stepper
               .activeStep=${live(stepIndex)}
               @ui-change=${(e: UIStepperChangeEvent) => {
@@ -2676,7 +3032,7 @@ export class UIStructForm<
               })}
             </ui-stepper>
 
-            <div class="form-step-content" part="step-content">
+            <div class="form-step-content">
               ${this.#controller?.getStepErrors(containerKey).length
                 ? html`
                     <ui-alert variant="danger" title="Validation Required" class="step-alert">
@@ -2860,6 +3216,7 @@ export class UIStructForm<
 
     this.#placed.clear()
     this.#placedLists.clear()
+    this.#placedRecords.clear()
     // rendered first: it is what records which errors found a place
     const body = tree ? tree.nodes.map((node: any) => this.#renderNode(node)) : nothing
     const unplaced = this.#unplacedErrors()

@@ -42,8 +42,11 @@ jobs:
       - run: pnpm test
       - run: pnpm build
 
-      # Playwright drives the Google Chrome that ships on GitHub's Ubuntu runners.
+      # Chrome is the one that ships on GitHub's Ubuntu runners; Firefox and WebKit are Playwright's own builds.
+      - run: pnpm exec playwright install --with-deps firefox webkit
       - run: pnpm e2e
+        env:
+          E2E_BROWSERS: all
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

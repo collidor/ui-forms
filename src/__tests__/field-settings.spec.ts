@@ -249,3 +249,69 @@ describe('field settings from a real struct form', () => {
     expect(submitted[0].detail.values.total).toBe(14)
   })
 })
+
+describe('writing a value that is already there is a no-op', () => {
+  const schema = f.struct({
+    country: f.field(s.string().optional(), { label: 'Country' }),
+    tags: f.field(s.array(s.string()).optional(), { label: 'Tags' }),
+    when: f.field(s.date().optional(), { label: 'When' }),
+  })
+
+  it('does not emit ui-form-change for an equal primitive, array, or date', async () => {
+    const form = await open(schema, { country: 'DE', tags: ['a', 'b'], when: new Date(5) })
+    const changes = record(form, 'ui-form-change')
+    form.setFieldValue('country', 'DE')
+    form.setFieldValue('tags', ['a', 'b'])
+    form.setFieldValue('when', new Date(5))
+    expect(changes).toHaveLength(0)
+
+    form.setFieldValue('country', 'FR')
+    form.setFieldValue('country', 'FR') // the second report of the same value
+    form.setFieldValue('tags', ['a', 'c'])
+    form.setFieldValue('when', new Date(6))
+    expect(changes.map((c) => (c.detail as any).fieldKey)).toEqual(['country', 'tags', 'when'])
+  })
+
+  it('writing undefined to a field that has no value is a no-op too', async () => {
+    const form = await open(schema)
+    const changes = record(form, 'ui-form-change')
+    form.setFieldValue('country', undefined)
+    expect(changes).toHaveLength(0)
+  })
+
+  it('compares plain objects structurally and does not confuse null, empty and missing', async () => {
+    const form = await open(f.struct({ box: f.field(s.any(), { label: 'Box' }) }), { box: { a: [1, { b: 2 }] } })
+    const changes = record(form, 'ui-form-change')
+    form.setFieldValue('box', { a: [1, { b: 2 }] })
+    expect(changes).toHaveLength(0)
+    form.setFieldValue('box', { a: [1, { b: 3 }] })
+    form.setFieldValue('box', null)
+    form.setFieldValue('box', undefined)
+    expect(changes).toHaveLength(3)
+  })
+
+  it('does not refetch a dependent data source for a repeated value', async () => {
+    const calls: unknown[] = []
+    const dependent = f.struct({
+      country: f.field(s.string().optional(), { label: 'Country' }),
+      city: f.field(s.string().optional(), {
+        label: 'City',
+        widget: f.combobox(),
+        dataSource: { type: 'provider', key: 'cities', params: { country: '$values.country' }, dependsOn: ['country'] },
+      }),
+    })
+    const el = mount(document.createElement('ui-struct-form') as UIStructForm)
+    el.dataProviders = {
+      cities: async (params) => {
+        calls.push(params.country)
+        return { items: [] }
+      },
+    }
+    el.schema = dependent
+    await el.updateComplete
+    el.setFieldValue('country', 'FR')
+    el.setFieldValue('country', 'FR')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(calls).toEqual(['FR'])
+  })
+})

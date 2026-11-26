@@ -1,7 +1,7 @@
 import '@collidor/ui/tokens.css'
 import '../../src/index.ts'
 import { s } from '@collidor/struct'
-import { f } from '@collidor/struct/form'
+import { f, type FormSession } from '@collidor/struct/form'
 import type { UIStructForm } from '../../src/index.ts'
 
 // ---------------------------------------------------------------------------------------------
@@ -408,6 +408,22 @@ const summary = f.struct({
   ),
 }).refine((v: any) => v.a === v.b || 'A and B must match')
 
+/** Records: a key / value editor, and a list whose rows are records. */
+const records = f.struct({
+  headers: f.field(s.record(s.string().min(2, 'Too short')).optional(), {
+    label: 'Headers',
+    widget: f.keyValue().addLabel('Add header').keyPlaceholder('Header').valuePlaceholder('Value'),
+    helpText: 'Sent with every request',
+  }),
+  limits: f.field(s.record(s.number()).optional(), { label: 'Limits' }),
+  flags: f.field(s.record(s.boolean()).optional(), { label: 'Flags' }),
+  extra: f.field(s.record(s.unknown()).optional(), { label: 'Extra' }),
+  locked: f.field(s.record(s.string()).optional(), { label: 'Locked', readonly: true }),
+  off: f.field(s.record(s.string()).optional(), { label: 'Off', disabled: true }),
+  rows: f.field(s.array(s.record(s.string())).min(1).max(3).optional(), { label: 'Rows' }),
+  note: f.field(s.string().optional(), { label: 'Note' }),
+})
+
 /** UI-only nodes. */
 const content = f.struct({
   title: f.heading('Big title', 1),
@@ -426,7 +442,59 @@ const content = f.struct({
   extra: f.slot('extra'),
 })
 
+/** HTTP data sources: the form's own fetch, with a deterministic `fetchInterceptor`. */
+const httpCities = (path: string) => ({
+  type: 'http' as const,
+  url: path,
+  query: { country: '$values.country', page: '$page', pageSize: '$pageSize', q: '$search' },
+  responseItemsPath: 'data.items',
+  responseTotalPath: 'data.total',
+  valueKey: 'code',
+  labelKey: 'name',
+  dependsOn: ['country'],
+})
+
+const httpScenario = (path: string) =>
+  f.struct({
+    country: f.field(s.string().optional(), { label: 'Country' }),
+    city: f.field(s.string().optional(), {
+      label: 'City',
+      widget: f.combobox(),
+      dataSource: httpCities(path),
+    }),
+  })
+
+/** One combobox per way a request can go wrong, next to a plain field that must stay usable. */
+const httpFail = f.struct({
+  country: f.field(s.string().optional(), { label: 'Country' }),
+  broken: f.field(s.string().optional(), { label: 'Broken', widget: f.combobox(), dataSource: httpCities('/api/status/cities') }),
+  thrown: f.field(s.string().optional(), { label: 'Thrown', widget: f.combobox(), dataSource: httpCities('/api/throw/cities') }),
+  fine: f.field(s.string().optional(), { label: 'Fine', widget: f.combobox(), dataSource: httpCities('/api/cities') }),
+  note: f.field(s.string().optional(), { label: 'Note' }),
+})
+
+/** Thousands of rows and options, to see that the DOM stays small and the form responsive. */
+const LARGE = 5000
+const large = f.struct({
+  note: f.field(s.string().optional(), { label: 'Note' }),
+  pick: f.field(s.string().optional(), {
+    label: 'Pick',
+    widget: f.combobox(),
+    options: Array.from({ length: LARGE }, (_, i) => ({ value: `v${i}`, label: `Option ${i}` })),
+    virtual: { enabled: true, itemHeight: 36, viewportHeight: '240px' },
+  }),
+  rows: f.field(
+    s.array(f.struct({ id: s.number(), name: s.string().nonempty('Name is required'), qty: s.number() })),
+    { label: 'Big', widget: f.table(), virtual: { enabled: true, itemHeight: 40 } },
+  ),
+})
+
 const scenarios = {
+  records,
+  httpCities: httpScenario('/api/cities'),
+  httpInit: httpScenario('/api/init/cities'),
+  httpFail,
+  large,
   hiddenRules,
   hiddenInside,
   summary,
@@ -492,6 +560,13 @@ declare global {
     form: UIStructForm
     events: LoggedEvent[]
     providerCalls: ProviderCall[]
+    httpCalls: HttpCall[]
+    /** The controller driving the form, when the page created it (`mountWithController`). */
+    controller: FormSession<any> | null
+    mountWithController: (name: ScenarioName, values?: Record<string, unknown>) => Promise<void>
+    /** Hands the mounted form a different controller (`replaceController`) or a schema again. */
+    replaceController: (name: ScenarioName, values?: Record<string, unknown>) => Promise<void>
+    useSchema: (name: ScenarioName) => Promise<void>
   }
 }
 
@@ -501,6 +576,50 @@ const LOGGED = [
   'ui-form-invalid',
   'ui-form-step-error',
 ] as const
+
+interface HttpCall {
+  url: string
+  country: string | null
+  page: number | null
+  q: string | null
+}
+const httpCalls: HttpCall[] = []
+
+/** 45 German cities (to page through), two French ones, nothing else. */
+const CITY_DATA: Record<string, string[]> = {
+  DE: Array.from({ length: 45 }, (_, i) => `Stadt ${String(i + 1).padStart(2, '0')}`),
+  FR: ['Paris', 'Lyon'],
+}
+
+const fetchInterceptor = async (url: string, init: RequestInit): Promise<Response | RequestInit | void> => {
+  const parsed = new URL(url, location.origin)
+  httpCalls.push({
+    url: parsed.pathname,
+    country: parsed.searchParams.get('country'),
+    page: parsed.searchParams.has('page') ? Number(parsed.searchParams.get('page')) : null,
+    q: parsed.searchParams.get('q'),
+  })
+  if (parsed.pathname === '/api/status/cities') return new Response('nope', { status: 500, statusText: 'Boom' })
+  if (parsed.pathname === '/api/throw/cities') throw new Error('network down')
+  if (parsed.pathname === '/api/init/cities') {
+    // not a response: changes to the request, which the form then sends on its own
+    return { headers: { ...(init.headers as Record<string, string>), 'X-Token': 'secret' } }
+  }
+  if (parsed.pathname === '/api/cities') {
+    const country = parsed.searchParams.get('country') ?? ''
+    const q = (parsed.searchParams.get('q') ?? '').toLowerCase()
+    const page = Number(parsed.searchParams.get('page') ?? 1)
+    const size = Number(parsed.searchParams.get('pageSize') ?? 20)
+    const all = (CITY_DATA[country] ?? []).filter((name) => name.toLowerCase().includes(q))
+    const items = all.slice((page - 1) * size, page * size).map((name) => ({ code: name.toLowerCase().replace(/\s+/g, '-'), name }))
+    await delay(30)
+    return new Response(JSON.stringify({ data: { items, total: all.length } }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }
+  return undefined
+}
 
 const settle = async (form: UIStructForm) => {
   await form.updateComplete
@@ -512,6 +631,7 @@ const settle = async (form: UIStructForm) => {
 
 window.events = []
 window.providerCalls = providerCalls
+window.httpCalls = httpCalls
 
 window.mountScenario = async (name, values) => {
   const schema = scenarios[name]
@@ -531,6 +651,8 @@ window.mountScenario = async (name, values) => {
     })
   }
   form.dataProviders = dataProviders
+  form.fetchInterceptor = fetchInterceptor
+  httpCalls.length = 0
   if (name === 'content') {
     // light DOM children the `slot` node (f.slot('extra')) renders where it sits
     const slotted = document.createElement('div')
@@ -544,4 +666,51 @@ window.mountScenario = async (name, values) => {
   window.form = form
   app.append(form)
   await settle(form)
+}
+
+// ---------------------------------------------------------------------------------------------
+// A controller created by the page and handed to the element (instead of `.schema`)
+// ---------------------------------------------------------------------------------------------
+
+function mountElement(): UIStructForm {
+  const app = document.getElementById('app')!
+  app.replaceChildren()
+  window.events = []
+  providerCalls.length = 0
+  httpCalls.length = 0
+  const form = document.createElement('ui-struct-form') as UIStructForm
+  for (const type of LOGGED) {
+    form.addEventListener(type, (event) => {
+      const detail = JSON.parse(JSON.stringify((event as CustomEvent).detail ?? null))
+      window.events.push({ type, detail })
+    })
+  }
+  form.dataProviders = dataProviders
+  form.fetchInterceptor = fetchInterceptor
+  window.form = form
+  app.append(form)
+  return form
+}
+
+const controllerFor = (name: ScenarioName, values?: Record<string, unknown>) =>
+  f.createController(scenarios[name] as any, { initialValues: values ?? {} }) as FormSession<any>
+
+window.controller = null
+
+window.mountWithController = async (name, values) => {
+  const form = mountElement()
+  window.controller = controllerFor(name, values)
+  form.controller = window.controller
+  await settle(form)
+}
+
+window.replaceController = async (name, values) => {
+  window.controller = controllerFor(name, values)
+  window.form.controller = window.controller
+  await settle(window.form)
+}
+
+window.useSchema = async (name) => {
+  window.form.schema = scenarios[name]
+  await settle(window.form)
 }
