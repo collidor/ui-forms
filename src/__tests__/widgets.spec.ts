@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { s } from '@collidor/struct'
 import { f, descriptorToFormTree } from '@collidor/struct/form'
 import { mount, record } from './harness.ts'
@@ -236,9 +236,9 @@ describe('code, textarea and file', () => {
     const file = new File(['hello'], 'hello.txt', { type: 'text/plain' })
     Object.defineProperty(input, 'files', { value: [file], configurable: true })
     input.dispatchEvent(new Event('change', { bubbles: true }))
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    // FileReader finishes on its own schedule: wait for the result, not for a fixed time
+    await vi.waitFor(() => expect(form.getFieldValue('doc')).toBe('data:text/plain;base64,aGVsbG8='), { timeout: 3000 })
     await form.updateComplete
-    expect(form.getFieldValue('doc')).toBe('data:text/plain;base64,aGVsbG8=')
     expect(form.querySelector('.form-file-name')!.textContent).toBe('hello.txt')
 
     ;(form.querySelector('.form-file-clear') as HTMLElement).click()
@@ -459,8 +459,7 @@ describe('ui-only nodes', () => {
     late.setAttribute('slot', 'late')
     late.textContent = 'arrived'
     el2.append(late)
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    await el2.updateComplete
-    expect(el2.querySelector('.form-slot span')!.textContent).toBe('arrived')
+    // a MutationObserver notices the child on its own schedule: wait for the result
+    await vi.waitFor(() => expect(el2.querySelector('.form-slot span')?.textContent).toBe('arrived'), { timeout: 3000 })
   })
 })
