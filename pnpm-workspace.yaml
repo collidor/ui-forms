@@ -1,0 +1,6 @@
+# Peers (@collidor/ui 3, @collidor/struct 3) are unpublished for now; vite.config.ts aliases the
+# sibling checkouts instead, so do not try to install them from the registry.
+autoInstallPeers: false
+strictPeerDependencies: false
+allowBuilds:
+  esbuild: true
