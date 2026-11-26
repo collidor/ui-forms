@@ -1,0 +1,8 @@
+# 1.0.0 (2026-11-26)
+
+
+### Features
+
+* add @collidor/ui-forms, the <ui-struct-form> renderer for @collidor/struct ([b02455a](https://github.com/collidor/ui-forms/commit/b02455ade7ddd498972f6b6eb2dc00d5ea3b731c))
+* edit records as key/value rows, ignore writes that change nothing, test in more browsers ([4e2e49c](https://github.com/collidor/ui-forms/commit/4e2e49c833c82ced803c21eb9f7c45de2c6351b1))
+* render every field setting, layout option, widget and error ([b0189f1](https://github.com/collidor/ui-forms/commit/b0189f15fc8e88dc62fc3d24a1e69e55a5a3706e))
