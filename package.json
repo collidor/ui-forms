@@ -23,7 +23,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/collidor/ui-forms.git"
+    "url": "git+https://github.com/collidor/ui-forms.git"
   },
   "publishConfig": {
     "access": "public",

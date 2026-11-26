@@ -36,7 +36,6 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-          registry-url: https://registry.npmjs.org
 
       - run: pnpm install --frozen-lockfile
       - run: |
@@ -54,6 +53,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NPM_TOKEN: "00000000-0000-0000-0000-000000000000"
 
+      # Trusted publishing (OIDC): no token. Configure the package's Trusted Publisher on npmjs.com
+      # (repository collidor/ui-forms, workflow publish.yml). Do not add `registry-url` to setup-node
+      # or a NODE_AUTH_TOKEN: an empty token makes npm stop with ENEEDAUTH instead of using OIDC.
       # Not continue-on-error: a failed publish must fail the run, not pass quietly.
       - name: Publish to npm
         run: |
@@ -62,5 +64,3 @@ jobs:
           else
             echo "No release flag found, skipping publish."
           fi
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
