@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # @collidor/ui 3 and @collidor/struct 3 are not on npm yet, so test against their sources
+      # (see vite.config.ts). Delete these two checkouts, the install steps below them, and the
+      # `.siblings` entries once both are published and listed in devDependencies.
+      - uses: actions/checkout@v4
+        with:
+          repository: collidor/ui
+          path: .siblings/ui
+      - uses: actions/checkout@v4
+        with:
+          repository: collidor/struct
+          path: .siblings/struct
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+      - name: Install the sibling packages' dependencies
+        run: |
+          pnpm install --frozen-lockfile --ignore-workspace --dir .siblings/ui
+          pnpm install --frozen-lockfile --filter @collidor/struct --dir .siblings/struct
+
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+
+      # Playwright drives the Google Chrome that ships on GitHub's Ubuntu runners.
+      - run: pnpm e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: |
+            playwright-report
+            test-results

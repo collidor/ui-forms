@@ -1,0 +1,66 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  id-token: write
+  pull-requests: write
+
+jobs:
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Same temporary sibling checkouts as ci.yml; remove them together.
+      - uses: actions/checkout@v4
+        with:
+          repository: collidor/ui
+          path: .siblings/ui
+      - uses: actions/checkout@v4
+        with:
+          repository: collidor/struct
+          path: .siblings/struct
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+
+      - run: pnpm install --frozen-lockfile
+      - run: |
+          pnpm install --frozen-lockfile --ignore-workspace --dir .siblings/ui
+          pnpm install --frozen-lockfile --filter @collidor/struct --dir .siblings/struct
+
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+      - run: pnpm e2e
+
+      - name: Semantic Release
+        run: npx semantic-release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NPM_TOKEN: "00000000-0000-0000-0000-000000000000"
+
+      # Not continue-on-error: a failed publish must fail the run, not pass quietly.
+      - name: Publish to npm
+        run: |
+          if [ -f .release_flag ]; then
+            npm publish --provenance --access public
+          else
+            echo "No release flag found, skipping publish."
+          fi
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
