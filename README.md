@@ -162,7 +162,7 @@ object with `validate` is adapted (see `src/sources.ts`).
 
 ## Local development
 
-`@collidor/ui` 3 and `@collidor/struct` 2 are not published yet, so `vite.config.ts` and `tsconfig.json` alias the sibling
+`@collidor/ui` 3 and `@collidor/struct` 3 are not published yet, so `vite.config.ts` and `tsconfig.json` alias the sibling
 checkouts (`../ui`, `../../struct`). `pnpm install` is configured not to fetch those peers.
 
 ```sh
