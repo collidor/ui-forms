@@ -1,3 +1,10 @@
+## [1.0.1](https://github.com/collidor/ui-forms/compare/v1.0.0...v1.0.1) (2026-11-27)
+
+
+### Bug Fixes
+
+* update @collidor/struct version in README ([16ce7b1](https://github.com/collidor/ui-forms/commit/16ce7b1dda5832d4b4cfef521493a9b3febd13c8))
+
 # 1.0.0 (2026-11-26)
 
 
