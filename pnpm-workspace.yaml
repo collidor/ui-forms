@@ -1,0 +1,5 @@
+allowBuilds:
+  esbuild: true
+minimumReleaseAgeExclude:
+  - '@collidor/struct@3.0.0 || 3.1.0'
+  - '@collidor/ui@3.0.0'
