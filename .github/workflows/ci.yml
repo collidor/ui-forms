@@ -11,21 +11,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # @collidor/ui 3 and @collidor/struct 3 are not on npm yet, so test against their sources
-      # (see vite.config.ts). Delete these two checkouts, the install steps below them, and the
-      # `.siblings` entries once both are published and listed in devDependencies.
-      - uses: actions/checkout@v4
-        with:
-          repository: collidor/ui
-          path: .siblings/ui
-      - uses: actions/checkout@v4
-        with:
-          repository: collidor/struct
-          path: .siblings/struct
-
       - uses: pnpm/action-setup@v4
         with:
-          version: 9
+          version: 10
 
       - uses: actions/setup-node@v4
         with:
@@ -33,20 +21,16 @@ jobs:
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
-      - name: Install the sibling packages' dependencies
-        run: |
-          pnpm install --frozen-lockfile --ignore-workspace --dir .siblings/ui
-          pnpm install --frozen-lockfile --filter @collidor/struct --dir .siblings/struct
 
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
 
-      # Chrome is the one that ships on GitHub's Ubuntu runners; Firefox and WebKit are Playwright's own builds.
-      - run: pnpm exec playwright install --with-deps firefox webkit
+      - run: pnpm exec playwright install --with-deps chromium firefox webkit
       - run: pnpm e2e
         env:
           E2E_BROWSERS: all
+
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
