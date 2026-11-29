@@ -1,3 +1,20 @@
+# [1.1.0](https://github.com/collidor/ui-forms/compare/v1.0.1...v1.1.0) (2026-11-29)
+
+
+### Bug Fixes
+
+* bundle mode and testing ([804d9f5](https://github.com/collidor/ui-forms/commit/804d9f5290c1984f17d299846eb0b68876b0ec25))
+* ci ([04f5ff7](https://github.com/collidor/ui-forms/commit/04f5ff7df4c70423bf745f5bbf350daff379b74f))
+* memory leaks ([816e8fa](https://github.com/collidor/ui-forms/commit/816e8fa1dc7473b2c8d712e91477a7240faafea0))
+* pipeline jobs ([02c4ace](https://github.com/collidor/ui-forms/commit/02c4ace0c7db3fa2309291e90df62d53f2a30f03))
+* update lockfile ([8c69759](https://github.com/collidor/ui-forms/commit/8c69759f53679f918f1ce69297cd2545d8dc4281))
+
+
+### Features
+
+* add custom widget support ([c357d10](https://github.com/collidor/ui-forms/commit/c357d107bfabe482e4cb9e514b7c8dde989d3e38))
+* add custom widget support ([1060630](https://github.com/collidor/ui-forms/commit/106063020a639eb60b3bfc0ea9961820bc1782fa))
+
 ## [1.0.1](https://github.com/collidor/ui-forms/compare/v1.0.0...v1.0.1) (2026-11-27)
 
 
