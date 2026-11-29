@@ -2,8 +2,6 @@ import {
   html,
   nothing,
   TemplateResult,
-  unsafeCSS,
-  type CSSResultGroup,
   type PropertyDeclarations,
   type PropertyValues,
 } from "lit";
@@ -110,10 +108,8 @@ class MountComponentDirective extends AsyncDirective {
       this.#host = document.createElement("div");
       this.#host.style.display = "contents";
     }
-    if (this.#lastFn && this.#lastFn !== fn) {
-      this.#cleanup?.();
-      this.#cleanup = undefined;
-    }
+    this.#cleanup?.();
+    this.#cleanup = undefined;
     this.#lastFn = fn;
     this.#lastCtx = ctx;
     const teardown = fn(this.#host, ctx);
@@ -123,6 +119,8 @@ class MountComponentDirective extends AsyncDirective {
 
   override reconnected() {
     if (this.#host && this.#lastFn && this.#lastCtx) {
+      this.#cleanup?.();
+      this.#cleanup = undefined;
       const teardown = this.#lastFn(this.#host, this.#lastCtx);
       if (typeof teardown === "function") this.#cleanup = teardown;
     }
@@ -176,6 +174,22 @@ function sameValue(a: unknown, b: unknown): boolean {
         (k) => k in (b as object) && sameValue((a as any)[k], (b as any)[k]),
       )
     );
+  }
+  return false;
+}
+
+function containsStepsLayout(nodes: any[]): boolean {
+  for (const node of nodes) {
+    if (!node || typeof node !== "object") continue;
+    if (
+      node.kind === "layout" &&
+      (node.layoutKind === "steps" || node.layoutKind === "wizard")
+    ) {
+      return true;
+    }
+    if (Array.isArray(node.children) && containsStepsLayout(node.children)) {
+      return true;
+    }
   }
   return false;
 }
@@ -915,8 +929,6 @@ export class UIStructForm<TValues = Record<string, unknown>> extends UIElement<
     components: { attribute: false },
   };
 
-  static override styles: CSSResultGroup = unsafeCSS(STRUCT_FORM_LIGHT_STYLES);
-
   protected override createRenderRoot(): HTMLElement {
     return this;
   }
@@ -1012,6 +1024,9 @@ export class UIStructForm<TValues = Record<string, unknown>> extends UIElement<
   override connectedCallback(): void {
     adoptLightStyles(this, "ui-struct-form", STRUCT_FORM_LIGHT_STYLES);
     this.#captureLightSlots();
+    if (this.#controller && !this.#unwatch) {
+      this.#bind(this.#controller);
+    }
     super.connectedCallback();
     this.#initDataSources();
     if (!this.#slotObserver && typeof MutationObserver !== "undefined") {
@@ -1027,6 +1042,10 @@ export class UIStructForm<TValues = Record<string, unknown>> extends UIElement<
   override disconnectedCallback(): void {
     this.#slotObserver?.disconnect();
     this.#slotObserver = null;
+    this.#unwatch?.();
+    this.#unwatch = null;
+    this.#unlisten?.();
+    this.#unlisten = null;
     super.disconnectedCallback();
     for (const controller of this.#abortControllers.values()) {
       controller.abort();
@@ -1108,6 +1127,14 @@ export class UIStructForm<TValues = Record<string, unknown>> extends UIElement<
 
   set controller(c: FormSession<any> | null) {
     this.#owned = null;
+    if (c && this.#pendingErrors) {
+      c.setErrors(
+        Object.fromEntries(
+          Object.entries(this.#pendingErrors).map(([k, v]) => [k, [v]]),
+        ),
+      );
+      this.#pendingErrors = null;
+    }
     this.#bind(c);
     this.#syncFields(true);
     this.requestUpdate("controller", null);
@@ -1327,8 +1354,15 @@ export class UIStructForm<TValues = Record<string, unknown>> extends UIElement<
     }
   }
 
-  #handleFieldDependencies(parentKey: string): void {
-    const dependents = this.#dependentFields.get(this.#absolute(parentKey));
+  #handleFieldDependencies(
+    parentKey: string,
+    visited = new Set<string>(),
+  ): void {
+    const absParent = this.#absolute(parentKey);
+    if (visited.has(absParent)) return;
+    visited.add(absParent);
+
+    const dependents = this.#dependentFields.get(absParent);
     if (!dependents || dependents.size === 0) return;
 
     for (const depKey of dependents) {
@@ -1349,7 +1383,7 @@ export class UIStructForm<TValues = Record<string, unknown>> extends UIElement<
       this.#dataSourceCache.delete(depKey);
 
       // Cascading dependency invalidation if another field depends on this one
-      this.#handleFieldDependencies(depKey);
+      this.#handleFieldDependencies(depKey, visited);
 
       // Fresh fetch with new parent values
       this.#fetchDataSource(depKey, depField.dataSource, {
@@ -1483,6 +1517,7 @@ export class UIStructForm<TValues = Record<string, unknown>> extends UIElement<
       let payload: { items: any[]; total?: number; nextCursor?: string };
       if (ds.type === "provider") {
         payload = await this.#executeProviderFetch(ds, context);
+        if (controller.signal.aborted) return;
         if (!this.dataProviders?.[ds.key]) {
           this.#dataSourceCache.set(fieldKey, {
             items: prevCache?.items || [],
@@ -1490,6 +1525,7 @@ export class UIStructForm<TValues = Record<string, unknown>> extends UIElement<
             loading: false,
             page,
           });
+          this.emit(FORM_EVENTS.LOADING, { loading: false, fieldKey });
           this.requestUpdate();
           return;
         }
@@ -1501,6 +1537,7 @@ export class UIStructForm<TValues = Record<string, unknown>> extends UIElement<
           context,
           controller.signal,
         );
+        if (controller.signal.aborted) return;
         payload = this.#extractDataPayload(responseData, ds);
       }
 
@@ -1534,7 +1571,7 @@ export class UIStructForm<TValues = Record<string, unknown>> extends UIElement<
       this.emit(FORM_EVENTS.LOADING, { loading: false, fieldKey });
       this.requestUpdate();
     } catch (err: any) {
-      if (err.name === "AbortError") {
+      if (err?.name === "AbortError" || controller.signal.aborted) {
         return;
       }
       console.error(`Error fetching data source for field "${fieldKey}":`, err);
@@ -2182,7 +2219,7 @@ export class UIStructForm<TValues = Record<string, unknown>> extends UIElement<
               width: "90px",
               align: "center" as const,
               sortable: false,
-              formatter: (_val: unknown, row: unknown, index: number) => {
+              formatter: (_val: unknown, _row: unknown, index: number) => {
                 const container = document.createElement("div");
                 container.style.display = "inline-flex";
                 container.style.alignItems = "center";
@@ -2213,6 +2250,7 @@ export class UIStructForm<TValues = Record<string, unknown>> extends UIElement<
                 delBtn.type = "button";
                 delBtn.className = "btn-action-del";
                 delBtn.title = "Delete Entry";
+                delBtn.setAttribute("aria-label", `Delete row ${index + 1}`);
                 delBtn.textContent = "✕";
                 delBtn.style.padding = "2px 6px";
                 delBtn.style.fontSize = "0.75rem";
@@ -2669,11 +2707,15 @@ export class UIStructForm<TValues = Record<string, unknown>> extends UIElement<
                       class="btn-record-remove"
                       title="Remove"
                       aria-label=${`Remove ${label} ${i + 1}`}
-                      @click=${() =>
+                      @click=${() => {
+                        for (let j = i; j < items.length; j++) {
+                          this.#kvStates.delete(`${key}[${j}]`);
+                        }
                         this.setFieldValue(
                           key,
                           items.filter((_, j) => j !== i),
-                        )}
+                        );
+                      }}
                     >
                       ✕
                     </button>`
@@ -2751,6 +2793,7 @@ export class UIStructForm<TValues = Record<string, unknown>> extends UIElement<
                         type="button"
                         class="tag-del-btn"
                         title="Remove tag"
+                        aria-label=${`Remove ${tag}`}
                         @click=${() => this.#removeTag(key, tagIndex)}
                       >
                         ✕
@@ -2821,7 +2864,7 @@ export class UIStructForm<TValues = Record<string, unknown>> extends UIElement<
       min=${min}
       max=${max}
       step=${step}
-      value=${currentValue}
+      value=${live(currentValue)}
       ?disabled=${locked}
       ?show-value=${Boolean(props.showValue)}
       aria-readonly=${readonly ? "true" : nothing}
@@ -2841,7 +2884,7 @@ export class UIStructForm<TValues = Record<string, unknown>> extends UIElement<
       min=${this.#attrIfDefined(props.min)}
       max=${this.#attrIfDefined(props.max)}
       step=${this.#attrIfDefined(props.step)}
-      value=${currentValue}
+      value=${live(currentValue)}
       ?invalid=${Boolean(this.#errorOf(fieldId(field)))}
       ?disabled=${locked}
       aria-readonly=${readonly ? "true" : nothing}
@@ -2852,7 +2895,7 @@ export class UIStructForm<TValues = Record<string, unknown>> extends UIElement<
   #renderSwitchWidget(
     field: StructFormField,
     value: unknown,
-    props: Record<string, unknown>,
+    _props: Record<string, unknown>,
   ) {
     const { locked, readonly } = this.#editState(field);
     return html`<ui-switch
@@ -2919,7 +2962,7 @@ export class UIStructForm<TValues = Record<string, unknown>> extends UIElement<
     return html`<ui-select
       data-key=${key}
       label=${field.label || key}
-      value=${valStr}
+      value=${live(valStr)}
       placeholder=${field.placeholder ?? (typeof props.placeholder === "string" ? props.placeholder : nothing)}
       .options=${options}
       ?invalid=${Boolean(this.#errorOf(key))}
@@ -3031,6 +3074,7 @@ export class UIStructForm<TValues = Record<string, unknown>> extends UIElement<
             del.type = "button";
             del.className = "btn-action-del";
             del.title = "Delete Entry";
+            del.setAttribute("aria-label", `Delete item ${index + 1}`);
             del.textContent = "✕";
             del.style.cssText =
               "padding:2px 6px;font-size:0.75rem;cursor:pointer;background:transparent;border:none;color:var(--ui-color-danger, oklch(0.65 0.22 25))";
@@ -3104,7 +3148,7 @@ export class UIStructForm<TValues = Record<string, unknown>> extends UIElement<
       ?readonly=${this.#editState(field).readonly}
       ?required=${Boolean(field.required)}
       aria-invalid=${isInvalid ? "true" : nothing}
-      .value=${valStr}
+      .value=${live(valStr)}
       @input=${(e: Event) => this.setFieldValue(fieldId(field), (e.target as HTMLTextAreaElement).value)}
     ></textarea>`;
   }
@@ -3135,7 +3179,7 @@ export class UIStructForm<TValues = Record<string, unknown>> extends UIElement<
     return html`<ui-input
       data-key=${fieldId(field)}
       label=${field.label || field.key}
-      value=${valStr}
+      value=${live(valStr)}
       placeholder=${field.placeholder || (props.placeholder as string) || ""}
       type=${type}
       ?invalid=${Boolean(this.#errorOf(fieldId(field)))}
@@ -3406,12 +3450,12 @@ export class UIStructForm<TValues = Record<string, unknown>> extends UIElement<
         ?loading=${ctx.loading}
         @change=${(e: Event) => {
           const detail = (e as CustomEvent<{ value?: unknown }>).detail;
+          if (detail && typeof detail === "object" && "value" in detail) {
+            ctx.onChange(detail.value);
+            return;
+          }
           const target = e.currentTarget as HTMLElement & { value?: unknown };
-          const next =
-            detail && typeof detail === "object" && "value" in detail
-              ? detail.value
-              : target.value;
-          if (next !== undefined) ctx.onChange(next);
+          if ("value" in target) ctx.onChange(target.value);
         }}
       ></${tag}>`;
   }
@@ -3906,7 +3950,10 @@ export class UIStructForm<TValues = Record<string, unknown>> extends UIElement<
       case "spacer": {
         const sz =
           typeof desc.size === "number" ? `${desc.size}px` : desc.size || "1em";
-        return html`<div class="form-spacer" style="height: ${sz};"></div>`;
+        return html`<div
+          class="form-spacer"
+          style=${styleMap({ height: String(sz) })}
+        ></div>`;
       }
       case "button":
         return html`
@@ -3979,13 +4026,7 @@ export class UIStructForm<TValues = Record<string, unknown>> extends UIElement<
   protected override render(): unknown {
     const layout = this.layout || "stacked";
     const tree = this.#tree();
-    const hasSteps = tree
-      ? tree.nodes.some(
-          (n: any) =>
-            n.kind === "layout" &&
-            (n.layoutKind === "steps" || n.layoutKind === "wizard"),
-        )
-      : false;
+    const hasSteps = tree ? containsStepsLayout(tree.nodes) : false;
 
     this.#placed.clear();
     this.#placedLists.clear();
@@ -4060,7 +4101,6 @@ export class UIStructForm<TValues = Record<string, unknown>> extends UIElement<
 
       <!-- Row dialog: a nested form over a draft of one list row -->
       <ui-dialog
-        .open=${this.#dialog !== null}
         ?open=${this.#dialog !== null}
         title=${
           this.#dialog?.row.isNew === false
@@ -4079,6 +4119,7 @@ export class UIStructForm<TValues = Record<string, unknown>> extends UIElement<
               ? html`
                   <ui-struct-form
                     class="subform-instance"
+                    .components=${this.components}
                     .dataProviders=${this.dataProviders}
                     .fetchInterceptor=${this.fetchInterceptor}
                     .baseUrl=${this.baseUrl}
