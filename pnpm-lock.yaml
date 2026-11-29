@@ -12,8 +12,8 @@ importers:
         specifier: ^3.1.0
         version: 3.1.0
       '@collidor/ui':
-        specifier: ^3.0.0
-        version: 3.0.0
+        specifier: ^3.0.1
+        version: 3.0.1(lit@3.3.3)
     devDependencies:
       '@playwright/test':
         specifier: ^1.65.1
@@ -85,8 +85,10 @@ packages:
       zod:
         optional: true
 
-  '@collidor/ui@3.0.0':
-    resolution: {integrity: sha512-HlSy/rNqJWxRxBAoaLJ9fgtRY8zs/L+bVgN0cHniKfhJyuhmzpYSkDaDpJYTrnmC3/P6KsgAdtdvnjxi9rR9yg==}
+  '@collidor/ui@3.0.1':
+    resolution: {integrity: sha512-+yPabrFMnGMYr2vRe3UAlAPmzmCPotT5mdQPWqrGneFCFLPC53YYPl8SktfMk4cUCgnK95httIuO4ZWrEYge/w==}
+    peerDependencies:
+      lit: ^3.3.0
 
   '@colors/colors@1.5.0':
     resolution: {integrity: sha512-ooWCrlZP11i8GImSjTHYHLkvFDP48nS4+204nGb1RiX/WXYHmJA2III9/e2DWVabCESdW7hBAEzHRqUn9OUVvQ==}
@@ -2095,7 +2097,7 @@ snapshots:
     dependencies:
       zod: 3.25.76
 
-  '@collidor/ui@3.0.0':
+  '@collidor/ui@3.0.1(lit@3.3.3)':
     dependencies:
       lit: 3.3.3
 

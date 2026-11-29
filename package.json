@@ -40,7 +40,7 @@
   },
   "peerDependencies": {
     "@collidor/struct": "^3.1.0",
-    "@collidor/ui": "^3.0.0",
+    "@collidor/ui": "^3.0.1",
     "lit": "^3.3.0"
   },
   "devDependencies": {

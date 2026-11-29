@@ -26,7 +26,7 @@ export default defineConfig({
       formats: ["es", "cjs"],
     },
     rollupOptions: {
-      external: [/^lit/, /^@lit\//, /^@collidor\//],
+      external: [/^lit(\/|$)/, /^lit-html(\/|$)/, /^@lit\//, /^@collidor\//],
     },
   },
 });
