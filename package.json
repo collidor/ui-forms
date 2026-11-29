@@ -39,7 +39,7 @@
     "release": "semantic-release"
   },
   "peerDependencies": {
-    "@collidor/struct": "^3.0.0",
+    "@collidor/struct": "^3.1.0",
     "@collidor/ui": "^3.0.0",
     "lit": "^3.3.0"
   },
