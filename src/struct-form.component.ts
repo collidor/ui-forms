@@ -108,8 +108,10 @@ class MountComponentDirective extends AsyncDirective {
       this.#host = document.createElement("div");
       this.#host.style.display = "contents";
     }
-    this.#cleanup?.();
-    this.#cleanup = undefined;
+    if (this.#lastFn && this.#lastFn !== fn) {
+      this.#cleanup?.();
+      this.#cleanup = undefined;
+    }
     this.#lastFn = fn;
     this.#lastCtx = ctx;
     const teardown = fn(this.#host, ctx);
@@ -119,8 +121,6 @@ class MountComponentDirective extends AsyncDirective {
 
   override reconnected() {
     if (this.#host && this.#lastFn && this.#lastCtx) {
-      this.#cleanup?.();
-      this.#cleanup = undefined;
       const teardown = this.#lastFn(this.#host, this.#lastCtx);
       if (typeof teardown === "function") this.#cleanup = teardown;
     }
