@@ -1,3 +1,10 @@
+## [1.1.1](https://github.com/collidor/ui-forms/compare/v1.1.0...v1.1.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **struct-form:** export custom component types and patch mounted widgets in place ([ae705d4](https://github.com/collidor/ui-forms/commit/ae705d47c73bd597a3cccebed41fb5883c66e211))
+
 # [1.1.0](https://github.com/collidor/ui-forms/compare/v1.0.1...v1.1.0) (2026-11-29)
 
 
