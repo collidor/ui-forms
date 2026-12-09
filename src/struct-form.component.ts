@@ -3584,10 +3584,17 @@ export class UIStructForm<TValues = Record<string, unknown>> extends UIElement<
     // A hidden field renders nothing; its value stays in the form (and is validated by the schema).
     if (field.hidden) return nothing;
 
+    // A nested object is a group of its children, unless a registered component takes it over
+    // (`custom({ name })` / `as` / a widget name in `components`): then the component gets the
+    // whole nested value, and the children are not rendered separately.
     if (
       field.children?.length &&
       field.widget !== "table" &&
-      field.widget !== "list"
+      field.widget !== "list" &&
+      !this.#resolveComponent(
+        this.#widgetKind(field),
+        (field.widgetProps || {}) as Record<string, unknown>,
+      )
     ) {
       return this.#renderGroupField(field, cell);
     }
